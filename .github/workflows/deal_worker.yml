@@ -1,9 +1,26 @@
-name: Deal Worker
+name: Deal Worker V3
 
 on:
   schedule:
-    - cron: "7,37 * * * *" # alle 30 Min., versetzt zur vollen Stunde (~1.488 Min./Monat)
-  workflow_dispatch:       # ermoeglicht 1-Klick-Test im Actions-Tab
+    - cron: "7,37 * * * *" # alle 30 Min., versetzt zur vollen Stunde (~1.488 Min./Monat = 0 EUR)
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Testlauf ohne Speichern & ohne Push?"
+        required: false
+        default: "false"
+        type: choice
+        options:
+          - "false"
+          - "true"
+      no_discovery:
+        description: "Schatzsuche (Discovery) fuer diesen Lauf deaktivieren?"
+        required: false
+        default: "false"
+        type: choice
+        options:
+          - "false"
+          - "true"
 
 concurrency:
   group: deal-worker
@@ -12,7 +29,7 @@ concurrency:
 jobs:
   scan:
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 6
     steps:
       - name: Code laden
         uses: actions/checkout@v4
@@ -26,8 +43,9 @@ jobs:
       - name: Pakete installieren
         run: pip install -r requirements.txt
 
-      - name: Deal-Worker ausfuehren
+      - name: Deal-Worker V3 ausfuehren
         env:
+          # --- Secrets (Settings -> Secrets -> Actions) ---
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
@@ -38,4 +56,37 @@ jobs:
           EMAIL_TO: ${{ secrets.EMAIL_TO }}
           SMTP_USER: ${{ secrets.SMTP_USER }}
           SMTP_PASS: ${{ secrets.SMTP_PASS }}
-        run: python agent_worker.py
+          RESEND_API_KEY: ${{ secrets.RESEND_API_KEY }}
+          EMAIL_FROM: ${{ secrets.EMAIL_FROM }}
+
+          # --- Stellschrauben (Settings -> Variables -> Actions, alle optional mit Top-Defaults!) ---
+          GEMINI_MODEL: ${{ vars.GEMINI_MODEL }}
+          MAX_GEMINI_CALLS_PER_RUN: ${{ vars.MAX_GEMINI_CALLS_PER_RUN }}
+          MIN_PROFIT_EUR: ${{ vars.MIN_PROFIT_EUR }}
+          MIN_MARGIN_PCT: ${{ vars.MIN_MARGIN_PCT }}
+          NEGOTIATE_MIN_RATIO: ${{ vars.NEGOTIATE_MIN_RATIO }}
+          BEST_OFFER_MIN_RATIO: ${{ vars.BEST_OFFER_MIN_RATIO }}
+          MAX_WORKING_CAPITAL_EUR: ${{ vars.MAX_WORKING_CAPITAL_EUR }}
+          TAX_RESERVE_RATE: ${{ vars.TAX_RESERVE_RATE }}
+          SLOW_MOVER_DAYS: ${{ vars.SLOW_MOVER_DAYS }}
+          EBAY_BUYING_OPTIONS: ${{ vars.EBAY_BUYING_OPTIONS }}
+          EBAY_INCLUDE_ENDING_AUCTIONS: ${{ vars.EBAY_INCLUDE_ENDING_AUCTIONS }}
+          AUCTION_MAX_HOURS_LEFT: ${{ vars.AUCTION_MAX_HOURS_LEFT }}
+          EBAY_MIN_PRICE_EUR: ${{ vars.EBAY_MIN_PRICE_EUR }}
+          EBAY_MAX_PRICE_RATIO: ${{ vars.EBAY_MAX_PRICE_RATIO }}
+          EBAY_LIMIT_PER_QUERY: ${{ vars.EBAY_LIMIT_PER_QUERY }}
+          ENABLE_DISCOVERY: ${{ vars.ENABLE_DISCOVERY }}
+          DISCOVERY_QUERIES: ${{ vars.DISCOVERY_QUERIES }}
+          DISCOVERY_SAFETY_HAIRCUT: ${{ vars.DISCOVERY_SAFETY_HAIRCUT }}
+          EXTRA_BAD_WORDS: ${{ vars.EXTRA_BAD_WORDS }}
+          QUIET_HOURS: ${{ vars.QUIET_HOURS }}
+          QUIET_MODE: ${{ vars.QUIET_MODE }}
+          MEGA_DEAL_PROFIT_EUR: ${{ vars.MEGA_DEAL_PROFIT_EUR }}
+          SEND_MAIL_ON: ${{ vars.SEND_MAIL_ON }}
+          DASHBOARD_URL: ${{ vars.DASHBOARD_URL }}
+          SAVE_PASSED_DEALS: ${{ vars.SAVE_PASSED_DEALS }}
+        run: |
+          ARGS=""
+          if [ "${{ inputs.dry_run }}" = "true" ]; then ARGS="$ARGS --dry-run"; fi
+          if [ "${{ inputs.no_discovery }}" = "true" ]; then ARGS="$ARGS --no-discovery"; fi
+          python agent_worker.py $ARGS

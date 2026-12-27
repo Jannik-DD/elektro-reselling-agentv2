@@ -1,9 +1,9 @@
-name: Sunday Report
+name: Sunday Report V3
 
 on:
   schedule:
     - cron: "0 17 * * 0" # jeden Sonntag 17:00 UTC (18:00 Winterzeit / 19:00 Sommerzeit)
-  workflow_dispatch:     # ermoeglicht 1-Klick-Test im Actions-Tab
+  workflow_dispatch:
 
 jobs:
   report:
@@ -30,4 +30,9 @@ jobs:
           EMAIL_TO: ${{ secrets.EMAIL_TO }}
           SMTP_USER: ${{ secrets.SMTP_USER }}
           SMTP_PASS: ${{ secrets.SMTP_PASS }}
+          RESEND_API_KEY: ${{ secrets.RESEND_API_KEY }}
+          EMAIL_FROM: ${{ secrets.EMAIL_FROM }}
+          MAX_WORKING_CAPITAL_EUR: ${{ vars.MAX_WORKING_CAPITAL_EUR }}
+          SLOW_MOVER_DAYS: ${{ vars.SLOW_MOVER_DAYS }}
+          DASHBOARD_URL: ${{ vars.DASHBOARD_URL }}
         run: python sunday_report.py
