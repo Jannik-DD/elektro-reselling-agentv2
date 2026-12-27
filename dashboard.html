@@ -1,0 +1,767 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Reselling Command Center</title>
+  <style>
+    :root {
+      --bg: #f6f7f9;
+      --card: #ffffff;
+      --border: #d8dde6;
+      --text: #14181f;
+      --muted: #5b6472;
+      --accent: #1d4ed8;
+      --ok: #15803d;
+      --warn: #b45309;
+      --danger: #b91c1c;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      font-size: 14px;
+      line-height: 1.45;
+    }
+    header {
+      background: #14181f;
+      color: #fff;
+      padding: 14px 20px;
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      align-items: center;
+      gap: 10px;
+    }
+    header h1 { margin: 0; font-size: 16px; font-weight: 600; letter-spacing: 0.2px; }
+    .mode-pill {
+      font-size: 12px;
+      padding: 4px 10px;
+      border-radius: 4px;
+      background: #2b3240;
+      color: #e5e7eb;
+    }
+    .mode-pill.live { background: #166534; color: #fff; }
+    main { max-width: 1120px; margin: 18px auto; padding: 0 14px 40px; }
+    .kpis {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+      gap: 12px;
+      margin-bottom: 18px;
+    }
+    .kpi {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 14px;
+    }
+    .kpi .label { font-size: 12px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.4px; }
+    .kpi .val { font-size: 22px; font-weight: 700; margin-top: 4px; font-variant-numeric: tabular-nums; }
+    .kpi .sub { font-size: 12px; color: var(--muted); margin-top: 2px; }
+    .tabs {
+      display: flex;
+      gap: 6px;
+      border-bottom: 1px solid var(--border);
+      margin-bottom: 16px;
+      flex-wrap: wrap;
+    }
+    .tab-btn {
+      background: none;
+      border: 1px solid transparent;
+      border-bottom: none;
+      padding: 9px 14px;
+      cursor: pointer;
+      font-weight: 600;
+      color: var(--muted);
+      border-radius: 6px 6px 0 0;
+    }
+    .tab-btn.active {
+      background: var(--card);
+      color: var(--text);
+      border-color: var(--border);
+      margin-bottom: -1px;
+    }
+    .panel {
+      display: none;
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 0 6px 6px 6px;
+      padding: 16px;
+    }
+    .panel.active { display: block; }
+    .toolbar {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin-bottom: 12px;
+    }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 13px;
+    }
+    th, td {
+      text-align: left;
+      padding: 9px 8px;
+      border-bottom: 1px solid var(--border);
+      vertical-align: top;
+    }
+    th { background: #f1f3f6; font-weight: 600; color: var(--muted); font-size: 12px; text-transform: uppercase; }
+    .num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+    .badge {
+      display: inline-block;
+      padding: 2px 7px;
+      border-radius: 3px;
+      font-size: 11px;
+      font-weight: 700;
+    }
+    .b-buy { background: #dcfce7; color: var(--ok); }
+    .b-neg { background: #fef3c7; color: var(--warn); }
+    .b-slow { background: #fee2e2; color: var(--danger); }
+    .b-ok { background: #e5e7eb; color: #374151; }
+    button.btn {
+      padding: 6px 10px;
+      border-radius: 4px;
+      border: 1px solid var(--border);
+      background: #fff;
+      color: var(--text);
+      cursor: pointer;
+      font-size: 12px;
+      font-weight: 600;
+    }
+    button.btn:hover { background: #f3f4f6; }
+    button.btn-primary { background: #14181f; color: #fff; border-color: #14181f; }
+    button.btn-primary:hover { background: #262e3d; }
+    button.btn-ok { background: var(--ok); color: #fff; border-color: var(--ok); }
+    .form-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+      gap: 10px;
+      background: #f9fafb;
+      border: 1px solid var(--border);
+      padding: 12px;
+      border-radius: 6px;
+      margin-bottom: 14px;
+    }
+    label { display: block; font-size: 12px; color: var(--muted); margin-bottom: 3px; font-weight: 600; }
+    input, textarea {
+      width: 100%;
+      padding: 7px 8px;
+      border: 1px solid var(--border);
+      border-radius: 4px;
+      font-size: 13px;
+      font-family: inherit;
+    }
+    .msg-box {
+      font-size: 12px;
+      color: var(--muted);
+      background: #f9fafb;
+      border: 1px solid #e5e7eb;
+      padding: 6px 8px;
+      border-radius: 4px;
+      margin-top: 4px;
+      max-width: 340px;
+    }
+    .actions { display: flex; gap: 5px; flex-wrap: wrap; }
+    .table-wrap { overflow-x: auto; }
+    .toast {
+      position: fixed;
+      bottom: 18px;
+      right: 18px;
+      background: #14181f;
+      color: #fff;
+      padding: 10px 14px;
+      border-radius: 5px;
+      font-size: 13px;
+      display: none;
+    }
+  </style>
+</head>
+<body>
+<header>
+  <h1>Elektro-Reselling Command Center</h1>
+  <div style="display:flex;align-items:center;gap:10px;">
+    <span id="modeBadge" class="mode-pill">Lokal-Modus (Browser)</span>
+    <button class="btn" onclick="syncAll()">Aktualisieren</button>
+  </div>
+</header>
+
+<main>
+  <section class="kpis">
+    <div class="kpi">
+      <div class="label">Offene Top-Deals</div>
+      <div class="val" id="kpiDeals">0</div>
+      <div class="sub">Kaufen oder Verhandeln</div>
+    </div>
+    <div class="kpi">
+      <div class="label">Umlaufkapital gebunden</div>
+      <div class="val" id="kpiCapital">0,00 EUR</div>
+      <div class="sub" id="kpiCapitalSub">Limit: 1.500 EUR</div>
+    </div>
+    <div class="kpi">
+      <div class="label">Reingewinn (verkauft)</div>
+      <div class="val" id="kpiProfit" style="color:var(--ok);">0,00 EUR</div>
+      <div class="sub" id="kpiNetEtf">Netto fuer ETF: 0,00 EUR</div>
+    </div>
+    <div class="kpi">
+      <div class="label">Steuer-Ruecklage (35 %)</div>
+      <div class="val" id="kpiTax" style="color:var(--warn);">0,00 EUR</div>
+      <div class="sub" id="kpiSlow">Ladenhueter >= 60 T.: 0</div>
+    </div>
+  </section>
+
+  <nav class="tabs">
+    <button class="tab-btn active" onclick="openTab('deals', this)">1. Top-Deals</button>
+    <button class="tab-btn" onclick="openTab('inventory', this)">2. Lager &amp; 60-Tage-Check</button>
+    <button class="tab-btn" onclick="openTab('euer', this)">3. EUeR &amp; Steuer-Export</button>
+    <button class="tab-btn" onclick="openTab('refs', this)">4. Referenzpreise</button>
+    <button class="tab-btn" onclick="openTab('settings', this)">5. Supabase-Anbindung</button>
+  </nav>
+
+  <!-- TAB 1: TOP-DEALS -->
+  <section id="tab-deals" class="panel active">
+    <div class="toolbar">
+      <strong>Aktuelle Deal-Alerts (Mindestgewinn &gt;= 60 EUR)</strong>
+      <button class="btn btn-primary" onclick="toggleManualDeal()">+ Deal manuell pruefen</button>
+    </div>
+    <div id="manualDealForm" class="form-grid" style="display:none;">
+      <div><label>Titel</label><input id="mdTitle" placeholder="z. B. JUNG 2224 WH neu" /></div>
+      <div><label>Angebotspreis (EUR)</label><input id="mdAsk" type="number" step="1" placeholder="170" /></div>
+      <div><label>Erwarteter Verkauf (EUR)</label><input id="mdResale" type="number" step="1" placeholder="290" /></div>
+      <div><label>Link (optional)</label><input id="mdUrl" placeholder="https://..." /></div>
+      <div style="display:flex;align-items:end;"><button class="btn btn-ok" onclick="addManualDeal()">Speichern &amp; pruefen</button></div>
+    </div>
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>Urteil</th>
+            <th>Artikel &amp; Nachricht</th>
+            <th class="num">Preis</th>
+            <th class="num">Ref-Wert</th>
+            <th class="num">Gewinn</th>
+            <th>Aktionen</th>
+          </tr>
+        </thead>
+        <tbody id="dealsBody"></tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- TAB 2: LAGER -->
+  <section id="tab-inventory" class="panel">
+    <div class="toolbar">
+      <strong>Aktueller Warenbestand (Rot ab 60 Tagen Lagerdauer)</strong>
+      <button class="btn btn-primary" onclick="toggleAddStock()">+ Einkauf direkt erfassen</button>
+    </div>
+    <div id="addStockForm" class="form-grid" style="display:none;">
+      <div><label>Artikelname</label><input id="stName" placeholder="JUNG Smart Radio DAB+" /></div>
+      <div><label>Modellcode</label><input id="stCode" placeholder="DABA1WW" /></div>
+      <div><label>Einkaufspreis (EUR)</label><input id="stBuy" type="number" step="0.01" placeholder="95" /></div>
+      <div><label>Kaufdatum</label><input id="stDate" type="date" /></div>
+      <div style="display:flex;align-items:end;"><button class="btn btn-ok" onclick="addStockManual()">Ins Lager buchen</button></div>
+    </div>
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>Artikel</th>
+            <th>Kaufdatum</th>
+            <th class="num">Tage</th>
+            <th class="num">Einkauf</th>
+            <th>Aktionen</th>
+          </tr>
+        </thead>
+        <tbody id="stockBody"></tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- TAB 3: EUER -->
+  <section id="tab-euer" class="panel">
+    <div class="toolbar">
+      <strong>Verkaufte Artikel &amp; Einnahmen-Ueberschuss-Rechnung</strong>
+      <button class="btn btn-primary" onclick="exportCsv()">CSV fuer Steuer exportieren</button>
+    </div>
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>Verkaufsdatum</th>
+            <th>Artikel</th>
+            <th class="num">Einkauf</th>
+            <th class="num">Verkauf</th>
+            <th class="num">Versand/Geb.</th>
+            <th class="num">Reingewinn</th>
+            <th class="num">Steuer 35 %</th>
+            <th class="num">Netto ETF</th>
+          </tr>
+        </thead>
+        <tbody id="euerBody"></tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- TAB 4: REFERENZPREISE -->
+  <section id="tab-refs" class="panel">
+    <div class="toolbar">
+      <strong>Deine Marktpreis-Referenzliste</strong>
+    </div>
+    <div class="form-grid">
+      <div><label>Hersteller</label><input id="rfBrand" placeholder="JUNG / MDT / Siemens" /></div>
+      <div><label>Modellcode</label><input id="rfCode" placeholder="2224 WH" /></div>
+      <div><label>Produktname</label><input id="rfName" placeholder="KNX Wetterstation Home" /></div>
+      <div><label>Realer Verkaufspreis (EUR)</label><input id="rfPrice" type="number" step="1" placeholder="290" /></div>
+      <div><label>Versand (EUR)</label><input id="rfShip" type="number" step="0.5" value="7" /></div>
+      <div style="display:flex;align-items:end;"><button class="btn btn-primary" onclick="addRef()">Hinzufuegen</button></div>
+    </div>
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>Hersteller</th>
+            <th>Modellcode</th>
+            <th>Produkt</th>
+            <th class="num">Ref-Verkauf</th>
+            <th class="num">Versand</th>
+            <th>Aktion</th>
+          </tr>
+        </thead>
+        <tbody id="refsBody"></tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- TAB 5: SUPABASE -->
+  <section id="tab-settings" class="panel">
+    <p style="margin-top:0;color:var(--muted);">
+      Ohne Zugangsdaten laeuft das Dashboard komplett lokal im Browser (zum sofortigen Testen).
+      Sobald du deine Supabase-URL und deinen API-Key eintraegst, synchronisiert es live mit dem Railway-Agenten.
+    </p>
+    <div class="form-grid">
+      <div><label>Supabase Project URL</label><input id="cfgUrl" placeholder="https://xxxx.supabase.co" /></div>
+      <div><label>Supabase API Key (Service / Anon)</label><input id="cfgKey" type="password" placeholder="eyJhbGci..." /></div>
+      <div><label>Umlaufkapital-Limit (EUR)</label><input id="cfgCap" type="number" value="1500" /></div>
+      <div style="display:flex;align-items:end;gap:6px;">
+        <button class="btn btn-primary" onclick="saveConfig()">Speichern &amp; Verbinden</button>
+        <button class="btn" onclick="resetDemo()">Demo-Daten laden</button>
+      </div>
+    </div>
+  </section>
+</main>
+
+<div id="toast" class="toast"></div>
+
+<script>
+  const LS_KEY = "reselling_cc_v2";
+  const CFG_KEY = "reselling_cc_cfg_v2";
+
+  const DEFAULT_DATA = {
+    deals: [
+      {
+        id: "demo-1",
+        verdict: "BUY",
+        status: "alerted",
+        title: "JUNG KNX Wetterstation Home 2224 WH (unbenutzt)",
+        url: "https://www.kleinanzeigen.de",
+        ask_price: 185,
+        est_resale_price: 290,
+        est_profit: 98,
+        margin_pct: 53.0,
+        target_buy_price: 175,
+        risk_note: "Kurz klaeren ob Wandhalterung und Anleitung komplett sind.",
+        negotiation_msg: "Hallo, ist die JUNG 2224 WH noch da und inkl. Wandhalterung komplett? Fuer 175 EUR inkl. Versand nehme ich sie direkt per sicherer Zahlung.",
+        listing_draft: "JUNG KNX Wetterstation Home 2224 WH - neuwertig, geprueft\n- Fachlich geprueft, voll funktionsfaehig\n- Vollstaendig inkl. Halterung\n- Versicherter DHL-Versand oder Abholung"
+      }
+    ],
+    inventory: [
+      {
+        id: "inv-1",
+        item_name: "MDT KNX Dimmaktor AKD-0401.02",
+        model_code: "AKD-0401.02",
+        buy_price: 120,
+        buy_date: new Date(Date.now() - 18 * 86400000).toISOString().slice(0, 10),
+        sell_price: null,
+        sell_date: null,
+        shipping_and_fees: 0,
+        status: "in_stock",
+        listing_draft: "MDT KNX Dimmaktor 4-fach AKD-0401.02 - geprueft\n- Sauber zurueckgesetzt\n- Sofort einsatzbereit"
+      },
+      {
+        id: "inv-2",
+        item_name: "JUNG Smart Radio DAB+ DABA1WW",
+        model_code: "DABA1WW",
+        buy_price: 85,
+        buy_date: new Date(Date.now() - 25 * 86400000).toISOString().slice(0, 10),
+        sell_price: 165,
+        sell_date: new Date(Date.now() - 4 * 86400000).toISOString().slice(0, 10),
+        shipping_and_fees: 6,
+        status: "sold"
+      }
+    ],
+    refs: [
+      { id: "r1", brand: "JUNG", model_code: "2224 WH", product_name: "KNX Wetterstation Home", avg_resale_price: 290, typical_shipping: 7 },
+      { id: "r2", brand: "JUNG", model_code: "DABA1WW", product_name: "Smart Radio DAB+", avg_resale_price: 165, typical_shipping: 6 },
+      { id: "r3", brand: "MDT", model_code: "AKD-0401.02", product_name: "KNX Dimmaktor 4-fach", avg_resale_price: 210, typical_shipping: 6 },
+      { id: "r4", brand: "Siemens", model_code: "6ED1052-1MD08-0BA2", product_name: "LOGO! 8.4 12/24RCE", avg_resale_price: 135, typical_shipping: 6 }
+    ]
+  };
+
+  let state = JSON.parse(localStorage.getItem(LS_KEY) || "null") || structuredClone(DEFAULT_DATA);
+  let cfg = JSON.parse(localStorage.getItem(CFG_KEY) || "null") || { url: "", key: "", cap: 1500 };
+
+  function saveLocal() { localStorage.setItem(LS_KEY, JSON.stringify(state)); }
+  function eur(n) { return (Number(n || 0)).toLocaleString("de-DE", { minimumFractionDigits: 2, maximumFractionDigits: 2 }) + " EUR"; }
+  function toast(msg) {
+    const el = document.getElementById("toast");
+    el.textContent = msg;
+    el.style.display = "block";
+    setTimeout(() => { el.style.display = "none"; }, 2600);
+  }
+  function isLive() { return Boolean(cfg.url && cfg.key); }
+
+  async function sbFetch(path, method = "GET", body = null) {
+    const headers = {
+      "apikey": cfg.key,
+      "Content-Type": "application/json",
+      "Prefer": "return=representation"
+    };
+    if (cfg.key.startsWith("eyJ")) {
+      headers["Authorization"] = `Bearer ${cfg.key}`;
+    }
+    const res = await fetch(`${cfg.url.replace(/\/$/, "")}/rest/v1/${path}`, {
+      method,
+      headers,
+      body: body ? JSON.stringify(body) : null
+    });
+    if (!res.ok) throw new Error(await res.text());
+    return method === "DELETE" ? null : res.json();
+  }
+
+
+  async function syncAll() {
+    const badge = document.getElementById("modeBadge");
+    if (!isLive()) {
+      badge.textContent = "Lokal-Modus (Browser)";
+      badge.classList.remove("live");
+      render();
+      return;
+    }
+    try {
+      const [deals, inventory, refs] = await Promise.all([
+        sbFetch("deals?status=eq.alerted&order=created_at.desc"),
+        sbFetch("inventory?order=buy_date.desc"),
+        sbFetch("price_reference?order=brand.asc")
+      ]);
+      state = { deals, inventory, refs };
+      badge.textContent = "Live: Supabase verbunden";
+      badge.classList.add("live");
+      render();
+      toast("Mit Supabase synchronisiert");
+    } catch (e) {
+      toast("Supabase-Fehler: " + e.message.slice(0, 60));
+    }
+  }
+
+  function openTab(id, btn) {
+    document.querySelectorAll(".panel").forEach(p => p.classList.remove("active"));
+    document.querySelectorAll(".tab-btn").forEach(b => b.classList.remove("active"));
+    document.getElementById("tab-" + id).classList.add("active");
+    btn.classList.add("active");
+  }
+
+  function toggleManualDeal() {
+    const el = document.getElementById("manualDealForm");
+    el.style.display = el.style.display === "none" ? "grid" : "none";
+  }
+  function toggleAddStock() {
+    const el = document.getElementById("addStockForm");
+    document.getElementById("stDate").value = new Date().toISOString().slice(0, 10);
+    el.style.display = el.style.display === "none" ? "grid" : "none";
+  }
+
+  function copyText(txt) {
+    navigator.clipboard.writeText(txt || "").then(() => toast("In Zwischenablage kopiert"));
+  }
+
+  async function addManualDeal() {
+    const title = document.getElementById("mdTitle").value.trim();
+    const ask = Number(document.getElementById("mdAsk").value);
+    const resale = Number(document.getElementById("mdResale").value);
+    const url = document.getElementById("mdUrl").value.trim() || "https://www.kleinanzeigen.de";
+    if (!title || !ask || !resale) return toast("Bitte Titel, Preis und Verkaufswert ausfuellen");
+    const profit = resale - ask - 7;
+    const margin = (profit / ask) * 100;
+    const item = {
+      id: "man-" + Date.now(),
+      external_id: "man-" + Date.now(),
+      source: "kleinanzeigen",
+      verdict: (profit >= 60 && margin >= 25) ? "BUY" : "NEGOTIATE",
+      status: "alerted",
+      title, url, ask_price: ask, est_resale_price: resale,
+      est_profit: profit, margin_pct: Number(margin.toFixed(1)),
+      target_buy_price: Math.min(ask, Math.round(resale - 7 - 60)),
+      risk_note: "Manuell erfasst",
+      negotiation_msg: `Hallo, ist "${title}" noch verfuegbar? Fuer ${Math.min(ask, Math.round(resale - 7 - 60))} EUR inkl. Versand wuerde ich direkt zuschlagen.`
+    };
+    if (isLive()) {
+      await sbFetch("deals", "POST", item);
+      await syncAll();
+    } else {
+      state.deals.unshift(item);
+      saveLocal();
+      render();
+    }
+    toggleManualDeal();
+    toast("Deal hinzugefuegt");
+  }
+
+  async function markBought(dealId) {
+    const deal = state.deals.find(d => d.id === dealId);
+    if (!deal) return;
+    const finalBuy = prompt("Tatsaechlicher Einkaufspreis inkl. Versand (EUR):", String(deal.target_buy_price || deal.ask_price));
+    if (finalBuy === null || isNaN(Number(finalBuy))) return;
+    const invRow = {
+      item_name: deal.title,
+      model_code: deal.matched_model_code || "",
+      buy_price: Number(finalBuy),
+      buy_date: new Date().toISOString().slice(0, 10),
+      status: "in_stock",
+      listing_draft: deal.listing_draft || ""
+    };
+    if (isLive()) {
+      invRow.deal_id = deal.id;
+      await sbFetch("inventory", "POST", invRow);
+      await sbFetch(`deals?id=eq.${deal.id}`, "PATCH", { status: "bought" });
+      await syncAll();
+    } else {
+      invRow.id = "inv-" + Date.now();
+      state.inventory.unshift(invRow);
+      deal.status = "bought";
+      saveLocal();
+      render();
+    }
+    toast("Ins Lager uebernommen");
+  }
+
+  async function ignoreDeal(dealId) {
+    if (isLive()) {
+      await sbFetch(`deals?id=eq.${dealId}`, "PATCH", { status: "ignored" });
+      await syncAll();
+    } else {
+      const d = state.deals.find(x => x.id === dealId);
+      if (d) d.status = "ignored";
+      saveLocal();
+      render();
+    }
+  }
+
+  async function addStockManual() {
+    const item_name = document.getElementById("stName").value.trim();
+    const model_code = document.getElementById("stCode").value.trim();
+    const buy_price = Number(document.getElementById("stBuy").value);
+    const buy_date = document.getElementById("stDate").value || new Date().toISOString().slice(0, 10);
+    if (!item_name || !buy_price) return toast("Artikelname & Einkaufspreis erforderlich");
+    const row = { item_name, model_code, buy_price, buy_date, status: "in_stock", shipping_and_fees: 0 };
+    if (isLive()) {
+      await sbFetch("inventory", "POST", row);
+      await syncAll();
+    } else {
+      row.id = "inv-" + Date.now();
+      state.inventory.unshift(row);
+      saveLocal();
+      render();
+    }
+    toggleAddStock();
+    toast("Einkauf verbucht");
+  }
+
+  async function markSold(invId) {
+    const sellPrice = prompt("Verkaufspreis brutto (EUR):");
+    if (sellPrice === null || isNaN(Number(sellPrice))) return;
+    const fees = prompt("Versand + Gebuehren (EUR):", "7");
+    if (fees === null || isNaN(Number(fees))) return;
+    const patch = {
+      sell_price: Number(sellPrice),
+      shipping_and_fees: Number(fees),
+      sell_date: new Date().toISOString().slice(0, 10),
+      status: "sold"
+    };
+    if (isLive()) {
+      await sbFetch(`inventory?id=eq.${invId}`, "PATCH", patch);
+      await syncAll();
+    } else {
+      const row = state.inventory.find(x => x.id === invId);
+      Object.assign(row, patch);
+      saveLocal();
+      render();
+    }
+    toast("Verkauf in EUeR verbucht");
+  }
+
+  async function addRef() {
+    const row = {
+      brand: document.getElementById("rfBrand").value.trim(),
+      model_code: document.getElementById("rfCode").value.trim(),
+      product_name: document.getElementById("rfName").value.trim(),
+      avg_resale_price: Number(document.getElementById("rfPrice").value),
+      typical_shipping: Number(document.getElementById("rfShip").value || 7)
+    };
+    if (!row.brand || !row.model_code || !row.avg_resale_price) return toast("Bitte Pflichtfelder ausfuellen");
+    if (isLive()) {
+      await sbFetch("price_reference", "POST", row);
+      await syncAll();
+    } else {
+      row.id = "r-" + Date.now();
+      state.refs.push(row);
+      saveLocal();
+      render();
+    }
+    toast("Referenzartikel gespeichert");
+  }
+
+  async function deleteRef(id) {
+    if (isLive()) {
+      await sbFetch(`price_reference?id=eq.${id}`, "DELETE");
+      await syncAll();
+    } else {
+      state.refs = state.refs.filter(r => r.id !== id);
+      saveLocal();
+      render();
+    }
+  }
+
+  function exportCsv() {
+    const sold = state.inventory.filter(i => i.status === "sold");
+    const header = ["Verkaufsdatum", "Kaufdatum", "Artikel", "Einkauf_EUR", "Verkauf_EUR", "Versand_Gebuehren_EUR", "Reingewinn_EUR", "Steuer_Ruecklage_35pct_EUR", "Netto_ETF_EUR"];
+    const rows = sold.map(i => {
+      const profit = Number(i.sell_price) - Number(i.buy_price) - Number(i.shipping_and_fees || 0);
+      const tax = Math.max(0, profit * 0.35);
+      return [i.sell_date, i.buy_date, `"${i.item_name.replace(/"/g, '""')}"`, i.buy_price, i.sell_price, i.shipping_and_fees || 0, profit.toFixed(2), tax.toFixed(2), (profit - tax).toFixed(2)].join(";");
+    });
+    const blob = new Blob([header.join(";") + "\n" + rows.join("\n")], { type: "text/csv;charset=utf-8;" });
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(blob);
+    a.download = `reselling_euer_${new Date().toISOString().slice(0,10)}.csv`;
+    a.click();
+  }
+
+  function saveConfig() {
+    cfg = {
+      url: document.getElementById("cfgUrl").value.trim(),
+      key: document.getElementById("cfgKey").value.trim(),
+      cap: Number(document.getElementById("cfgCap").value || 1500)
+    };
+    localStorage.setItem(CFG_KEY, JSON.stringify(cfg));
+    syncAll();
+  }
+
+  function resetDemo() {
+    state = structuredClone(DEFAULT_DATA);
+    saveLocal();
+    render();
+    toast("Demo-Daten wiederhergestellt");
+  }
+
+  function render() {
+    const openDeals = state.deals.filter(d => d.status === "alerted");
+    const openStock = state.inventory.filter(i => i.status !== "sold");
+    const soldStock = state.inventory.filter(i => i.status === "sold");
+
+    const boundCap = openStock.reduce((s, i) => s + Number(i.buy_price || 0), 0);
+    const totalProfit = soldStock.reduce((s, i) => s + (Number(i.sell_price) - Number(i.buy_price) - Number(i.shipping_and_fees || 0)), 0);
+    const totalTax = Math.max(0, totalProfit * 0.35);
+    const slowCount = openStock.filter(i => Math.floor((Date.now() - new Date(i.buy_date)) / 86400000) >= 60).length;
+
+    document.getElementById("kpiDeals").textContent = openDeals.length;
+    document.getElementById("kpiCapital").textContent = eur(boundCap);
+    document.getElementById("kpiCapitalSub").textContent = `Limit: ${eur(cfg.cap)}`;
+    document.getElementById("kpiProfit").textContent = eur(totalProfit);
+    document.getElementById("kpiNetEtf").textContent = `Netto fuer ETF: ${eur(totalProfit - totalTax)}`;
+    document.getElementById("kpiTax").textContent = eur(totalTax);
+    document.getElementById("kpiSlow").textContent = `Ladenhueter >= 60 T.: ${slowCount}`;
+
+    // Deals
+    document.getElementById("dealsBody").innerHTML = openDeals.length ? openDeals.map(d => `
+      <tr>
+        <td><span class="badge ${d.verdict === 'BUY' ? 'b-buy' : 'b-neg'}">${d.verdict === 'BUY' ? 'KAUFEN' : 'VERHANDELN'}</span></td>
+        <td>
+          <strong><a href="${d.url}" target="_blank" rel="noopener">${d.title}</a></strong>
+          <div style="font-size:12px;color:var(--muted);">${d.risk_note || ""}</div>
+          <div class="msg-box">${d.negotiation_msg || ""}</div>
+        </td>
+        <td class="num">${eur(d.ask_price)}<div style="font-size:11px;color:var(--muted);">Ziel: ${eur(d.target_buy_price)}</div></td>
+        <td class="num">${eur(d.est_resale_price)}</td>
+        <td class="num" style="color:var(--ok);font-weight:700;">+${eur(d.est_profit)}<div style="font-size:11px;">(${Number(d.margin_pct || 0).toFixed(0)} %)</div></td>
+        <td>
+          <div class="actions">
+            <button class="btn" onclick='copyText(${JSON.stringify(d.negotiation_msg || "")})'>Text kopieren</button>
+            <button class="btn btn-ok" onclick="markBought('${d.id}')">Gekauft</button>
+            <button class="btn" onclick="ignoreDeal('${d.id}')">Ignorieren</button>
+          </div>
+        </td>
+      </tr>
+    `).join("") : `<tr><td colspan="6" style="color:var(--muted);">Aktuell keine offenen Top-Deals.</td></tr>`;
+
+    // Stock
+    document.getElementById("stockBody").innerHTML = openStock.length ? openStock.map(i => {
+      const days = Math.max(0, Math.floor((Date.now() - new Date(i.buy_date)) / 86400000));
+      return `
+        <tr>
+          <td><strong>${i.item_name}</strong><div style="font-size:11px;color:var(--muted);">${i.model_code || ""}</div></td>
+          <td>${i.buy_date}</td>
+          <td class="num"><span class="badge ${days >= 60 ? 'b-slow' : 'b-ok'}">${days} T.</span></td>
+          <td class="num">${eur(i.buy_price)}</td>
+          <td>
+            <div class="actions">
+              ${i.listing_draft ? `<button class="btn" onclick='copyText(${JSON.stringify(i.listing_draft)})'>Inseratstext</button>` : ""}
+              <button class="btn btn-primary" onclick="markSold('${i.id}')">Verkauft verbuchen</button>
+            </div>
+          </td>
+        </tr>
+      `;
+    }).join("") : `<tr><td colspan="5" style="color:var(--muted);">Kein offener Lagerbestand.</td></tr>`;
+
+    // EUeR
+    document.getElementById("euerBody").innerHTML = soldStock.length ? soldStock.map(i => {
+      const profit = Number(i.sell_price) - Number(i.buy_price) - Number(i.shipping_and_fees || 0);
+      const tax = Math.max(0, profit * 0.35);
+      return `
+        <tr>
+          <td>${i.sell_date || "-"}</td>
+          <td><strong>${i.item_name}</strong></td>
+          <td class="num">${eur(i.buy_price)}</td>
+          <td class="num">${eur(i.sell_price)}</td>
+          <td class="num">${eur(i.shipping_and_fees || 0)}</td>
+          <td class="num" style="font-weight:700;color:var(--ok);">${eur(profit)}</td>
+          <td class="num" style="color:var(--warn);">${eur(tax)}</td>
+          <td class="num">${eur(profit - tax)}</td>
+        </tr>
+      `;
+    }).join("") : `<tr><td colspan="8" style="color:var(--muted);">Noch keine Verkaeufe erfasst.</td></tr>`;
+
+    // Refs
+    document.getElementById("refsBody").innerHTML = state.refs.map(r => `
+      <tr>
+        <td>${r.brand}</td>
+        <td><code>${r.model_code}</code></td>
+        <td>${r.product_name}</td>
+        <td class="num">${eur(r.avg_resale_price)}</td>
+        <td class="num">${eur(r.typical_shipping)}</td>
+        <td><button class="btn" onclick="deleteRef('${r.id}')">Loeschen</button></td>
+      </tr>
+    `).join("");
+
+    document.getElementById("cfgUrl").value = cfg.url || "";
+    document.getElementById("cfgKey").value = cfg.key || "";
+    document.getElementById("cfgCap").value = cfg.cap || 1500;
+  }
+
+  syncAll();
+</script>
+</body>
+</html>
