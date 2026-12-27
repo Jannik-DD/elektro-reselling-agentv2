@@ -1,8 +1,31 @@
 import smtplib
+from datetime import datetime
 from email.message import EmailMessage
 from typing import Optional
+from zoneinfo import ZoneInfo
+
 import requests
+
 from config import settings
+
+
+def is_quiet_time(now_hour: Optional[int] = None) -> bool:
+    """Prueft, ob gerade Nachtruhe (QUIET_HOURS in TIMEZONE) aktiv ist."""
+    window = settings.parse_quiet_hours()
+    if not window:
+        return False
+    start_h, end_h = window
+    if now_hour is None:
+        try:
+            tz = ZoneInfo(settings.timezone)
+            now_hour = datetime.now(tz).hour
+        except Exception:
+            now_hour = datetime.now().hour
+    if start_h == end_h:
+        return False
+    if start_h < end_h:
+        return start_h <= now_hour < end_h
+    return now_hour >= start_h or now_hour < end_h
 
 
 def send_ntfy(
@@ -12,15 +35,31 @@ def send_ntfy(
     tags: str = "moneybag",
     click_url: Optional[str] = None,
     actions: Optional[str] = None,
+    bypass_quiet: bool = False,
 ) -> bool:
     """Sendet eine direkte Push-Nachricht auf Android/iOS via ntfy.sh (ohne Telegram)."""
     if not settings.ntfy_topic:
         print("[ntfy] NTFY_TOPIC nicht gesetzt - Push uebersprungen.")
         return False
 
+    if not bypass_quiet and is_quiet_time():
+        if settings.quiet_mode == "mute":
+            print(f"[ntfy] Nachtruhe aktiv ({settings.quiet_hours}) - Push stumm unterdrueckt.")
+            return False
+        priority = "min"
+
     url = f"{settings.ntfy_server.rstrip('/')}/{settings.ntfy_topic}"
+    safe_title = (
+        title.replace("€", "EUR")
+        .replace("ä", "ae")
+        .replace("ö", "oe")
+        .replace("ü", "ue")
+        .replace("ß", "ss")
+        .encode("ascii", errors="ignore")
+        .decode("ascii")
+    )
     headers = {
-        "Title": title.encode("utf-8").decode("latin-1", errors="ignore"),
+        "Title": safe_title[:120],
         "Priority": priority,
         "Tags": tags,
     }
@@ -37,12 +76,11 @@ def send_ntfy(
 
 
 def send_email(subject: str, text_body: str, html_body: Optional[str] = None) -> bool:
-    """Sendet E-Mail ueber Resend API (bevorzugt) oder Standard-SMTP (z. B. Gmail App-Passwort)."""
+    """Sendet E-Mail ueber Resend API oder Standard-SMTP (z. B. Gmail App-Passwort)."""
     if not settings.email_to:
         print("[email] EMAIL_TO nicht gesetzt - E-Mail uebersprungen.")
         return False
 
-    # Option A: Resend API (sehr zuverlaessig auf Railway)
     if settings.resend_api_key and settings.email_from:
         payload = {
             "from": settings.email_from,
@@ -64,7 +102,6 @@ def send_email(subject: str, text_body: str, html_body: Optional[str] = None) ->
         resp.raise_for_status()
         return True
 
-    # Option B: Standard-SMTP (z. B. Gmail mit 16-stelligem App-Passwort)
     if settings.smtp_user and settings.smtp_pass:
         msg = EmailMessage()
         msg["Subject"] = subject
@@ -73,7 +110,6 @@ def send_email(subject: str, text_body: str, html_body: Optional[str] = None) ->
         msg.set_content(text_body)
         if html_body:
             msg.add_alternative(html_body, subtype="html")
-
         with smtplib.SMTP(settings.smtp_host, settings.smtp_port, timeout=20) as server:
             server.starttls()
             server.login(settings.smtp_user, settings.smtp_pass)
@@ -84,50 +120,75 @@ def send_email(subject: str, text_body: str, html_body: Optional[str] = None) ->
     return False
 
 
-def notify_top_deal(deal: dict, send_mail_too: bool = True) -> None:
-    """Alarmiert sofort per ntfy-Push (+ optional E-Mail) bei einem Deal ueber Mindestmarge."""
-    verdict_label = "KAUFEN" if deal["verdict"] == "BUY" else "VERHANDELN"
-    profit = float(deal["est_profit"])
-    margin = float(deal["margin_pct"])
+def notify_top_deal(deal: dict) -> None:
+    """Alarmiert sofort per ntfy-Push (+ je nach SEND_MAIL_ON auch per E-Mail)."""
+    verdict = str(deal.get("verdict", "PASS")).upper()
+    verdict_label = "KAUFEN" if verdict == "BUY" else "VERHANDELN"
+    profit = float(deal.get("est_profit") or 0)
+    margin = float(deal.get("margin_pct") or 0)
+    score = int(deal.get("deal_score") or 0)
+    ask = float(deal.get("ask_price") or 0)
+    target = float(deal.get("target_buy_price") or ask)
+    resale = float(deal.get("est_resale_price") or 0)
+    mode_tag = " [SCHATZSUCHE]" if deal.get("discovery_mode") == "discovery" else ""
+    buying_opts = deal.get("buying_options") or ""
 
-    title = f"[{verdict_label}] +{profit:.0f} EUR ({margin:.0f}%) - {deal['title'][:45]}"
+    title = f"[{verdict_label} {score}/100] +{profit:.0f} EUR ({margin:.0f}%){mode_tag} - {deal['title'][:40]}"
     push_body = (
-        f"Preis: {deal['ask_price']:.0f} EUR | Ziel-Gebot: {deal['target_buy_price']:.0f} EUR\n"
-        f"Marktwert: {deal['est_resale_price']:.0f} EUR | Gewinn: +{profit:.0f} EUR\n"
-        f"Hinweis: {deal['risk_note']}\n\n"
-        f"Nachricht zum Kopieren:\n{deal['negotiation_msg']}"
-    )
-    actions = (
-        f"view, Inserat oeffnen, {deal['url']}; "
-        f"view, Dashboard, {settings.dashboard_url}"
+        f"{deal['title']}\n"
+        f"Preis: {ask:.0f} EUR | Ziel-Gebot: {target:.0f} EUR\n"
+        f"Marktwert: {resale:.0f} EUR | Gewinn: +{profit:.0f} EUR ({margin:.0f} %)\n"
+        f"Kaufart: {buying_opts or 'Standard'} | Risiko: {deal.get('risk_note', '-')}\n\n"
+        f"Nachricht:\n{deal.get('negotiation_msg', '')}"
     )
 
+    action_parts = [f"view, Inserat oeffnen, {deal['url']}"]
+    if settings.dashboard_url:
+        action_parts.append(f"view, Dashboard, {settings.dashboard_url}")
+    actions = "; ".join(action_parts)
+
+    is_mega = verdict == "BUY" and profit >= settings.mega_deal_profit_eur
     send_ntfy(
         title=title,
         message=push_body,
-        priority="high" if deal["verdict"] == "BUY" else "default",
-        tags="zap,euro" if deal["verdict"] == "BUY" else "speech_balloon",
+        priority="urgent" if is_mega else ("high" if verdict == "BUY" else "default"),
+        tags="fire,euro" if is_mega else ("zap,euro" if verdict == "BUY" else "speech_balloon"),
         click_url=deal["url"],
         actions=actions,
+        bypass_quiet=is_mega,
     )
 
-    if send_mail_too:
+    if verdict in settings.send_mail_on:
+        dash_btn = (
+            f' <a href="{settings.dashboard_url}" style="display:inline-block;padding:10px 16px;'
+            f'background:#0f172a;color:#fff;text-decoration:none;border-radius:6px;margin-left:8px;">'
+            f'Im Dashboard verbuchen</a>'
+            if settings.dashboard_url
+            else ""
+        )
         html = f"""
-        <div style="font-family: system-ui, -apple-system, sans-serif; max-width: 620px; color: #111;">
-          <h2 style="margin: 0 0 8px;">{verdict_label}: {deal['title']}</h2>
-          <table style="border-collapse: collapse; width: 100%; margin: 12px 0; font-size: 14px;">
-            <tr><td style="padding: 6px; border-bottom: 1px solid #ddd;"><b>Angebotspreis</b></td><td style="padding: 6px; border-bottom: 1px solid #ddd;">{deal['ask_price']:.2f} EUR</td></tr>
-            <tr><td style="padding: 6px; border-bottom: 1px solid #ddd;"><b>Ziel-Gegenangebot</b></td><td style="padding: 6px; border-bottom: 1px solid #ddd;">{deal['target_buy_price']:.2f} EUR</td></tr>
-            <tr><td style="padding: 6px; border-bottom: 1px solid #ddd;"><b>Ref.-Verkaufspreis</b></td><td style="padding: 6px; border-bottom: 1px solid #ddd;">{deal['est_resale_price']:.2f} EUR</td></tr>
-            <tr><td style="padding: 6px; border-bottom: 1px solid #ddd;"><b>Geschaetzter Gewinn</b></td><td style="padding: 6px; border-bottom: 1px solid #ddd; color: #0a7b34;"><b>+{profit:.2f} EUR ({margin:.1f} %)</b></td></tr>
-            <tr><td style="padding: 6px; border-bottom: 1px solid #ddd;"><b>Risiko-Check</b></td><td style="padding: 6px; border-bottom: 1px solid #ddd;">{deal['risk_note']}</td></tr>
+        <div style="font-family:Arial,sans-serif;max-width:620px;color:#0f172a;">
+          <h2 style="margin:0 0 12px;">{verdict_label} (Score {score}/100){mode_tag}: {deal['title']}</h2>
+          <table style="border-collapse:collapse;width:100%;margin-bottom:14px;">
+            <tr><td style="padding:6px 8px;border-bottom:1px solid #e2e8f0;"><b>Angebotspreis (inkl. Versand)</b></td><td style="padding:6px 8px;border-bottom:1px solid #e2e8f0;">{ask:.2f} EUR</td></tr>
+            <tr><td style="padding:6px 8px;border-bottom:1px solid #e2e8f0;"><b>Ziel-Gegenangebot</b></td><td style="padding:6px 8px;border-bottom:1px solid #e2e8f0;">{target:.2f} EUR</td></tr>
+            <tr><td style="padding:6px 8px;border-bottom:1px solid #e2e8f0;"><b>Konservativer Marktwert</b></td><td style="padding:6px 8px;border-bottom:1px solid #e2e8f0;">{resale:.2f} EUR</td></tr>
+            <tr><td style="padding:6px 8px;border-bottom:1px solid #e2e8f0;"><b>Geschaetzter Reingewinn</b></td><td style="padding:6px 8px;border-bottom:1px solid #e2e8f0;color:#15803d;"><b>+{profit:.2f} EUR ({margin:.1f} %)</b></td></tr>
+            <tr><td style="padding:6px 8px;border-bottom:1px solid #e2e8f0;"><b>Netto nach 35 % Steuer</b></td><td style="padding:6px 8px;border-bottom:1px solid #e2e8f0;">+{profit * (1 - settings.tax_reserve_rate):.2f} EUR fuer ETF</td></tr>
+            <tr><td style="padding:6px 8px;border-bottom:1px solid #e2e8f0;"><b>Kaufart / Zustand</b></td><td style="padding:6px 8px;border-bottom:1px solid #e2e8f0;">{buying_opts} | {deal.get('condition_label', '-')}</td></tr>
+            <tr><td style="padding:6px 8px;border-bottom:1px solid #e2e8f0;"><b>Risiko-Check</b></td><td style="padding:6px 8px;border-bottom:1px solid #e2e8f0;">{deal.get('risk_note', '-')}</td></tr>
           </table>
-          <p><b>Fertige Verhandlungsnachricht:</b></p>
-          <pre style="background: #f4f5f7; padding: 12px; border-radius: 6px; white-space: pre-wrap;">{deal['negotiation_msg']}</pre>
-          <p>
-            <a href="{deal['url']}" style="display:inline-block;padding:10px 16px;background:#111;color:#fff;text-decoration:none;border-radius:4px;">Inserat oeffnen</a>
-            <a href="{settings.dashboard_url}" style="display:inline-block;padding:10px 16px;background:#e5e7eb;color:#111;text-decoration:none;border-radius:4px;margin-left:8px;">Im Dashboard verbuchen</a>
+          <p style="margin:0 0 6px;"><b>Fertige Verhandlungsnachricht:</b></p>
+          <pre style="background:#f8fafc;border:1px solid #cbd5e1;padding:10px;border-radius:6px;white-space:pre-wrap;">{deal.get('negotiation_msg', '')}</pre>
+          <p style="margin:14px 0 6px;"><b>Verkaufstext-Entwurf:</b></p>
+          <pre style="background:#f8fafc;border:1px solid #cbd5e1;padding:10px;border-radius:6px;white-space:pre-wrap;">{deal.get('listing_draft', '')}</pre>
+          <p style="margin-top:16px;">
+            <a href="{deal['url']}" style="display:inline-block;padding:10px 16px;background:#16a34a;color:#fff;text-decoration:none;border-radius:6px;">Inserat auf eBay oeffnen</a>{dash_btn}
           </p>
         </div>
         """
-        send_email(subject=title, text_body=push_body + f"\n\nLink: {deal['url']}", html_body=html)
+        send_email(
+            subject=title,
+            text_body=push_body + f"\n\nLink: {deal['url']}",
+            html_body=html,
+        )

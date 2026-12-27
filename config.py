@@ -1,53 +1,181 @@
 import os
 from dataclasses import dataclass, field
-from typing import List
+from typing import List, Tuple
+
+
+def _env_str(name: str, default: str = "") -> str:
+    val = os.getenv(name)
+    if val is None or not val.strip():
+        return default
+    return val.strip()
+
+
+def _env_float(name: str, default: float) -> float:
+    raw = _env_str(name, "")
+    if not raw:
+        return default
+    try:
+        return float(raw.replace(",", "."))
+    except ValueError:
+        return default
+
+
+def _env_int(name: str, default: int) -> int:
+    raw = _env_str(name, "")
+    if not raw:
+        return default
+    try:
+        return int(float(raw.replace(",", ".")))
+    except ValueError:
+        return default
+
+
+def _env_bool(name: str, default: bool) -> bool:
+    raw = _env_str(name, "").lower()
+    if not raw:
+        return default
+    return raw in ("1", "true", "yes", "ja", "on")
+
+
+def _env_list(name: str, default: List[str]) -> List[str]:
+    raw = _env_str(name, "")
+    if not raw:
+        return list(default)
+    return [part.strip() for part in raw.split(",") if part.strip()]
+
+
+DEFAULT_BAD_WORDS = [
+    "defekt",
+    "bastler",
+    "suche",
+    "kaputt",
+    "wasserschaden",
+    "ersatzteil",
+    "ungetestet",
+    "gesucht",
+    "kaufgesuch",
+    "leerpaket",
+    "leerkarton",
+    "nur karton",
+    "nur ovp",
+    "bedienungsanleitung",
+    "handbuch",
+    "schaltplan",
+    "blende einzeln",
+    "nur rahmen",
+    "abdeckrahmen",
+    "klemme einzeln",
+    "dummy",
+    "attrappe",
+    "brandschaden",
+    "fehlercode",
+]
+
+DEFAULT_DISCOVERY_QUERIES = [
+    "KNX Restposten",
+    "KNX Konvolut",
+    "JUNG KNX",
+    "MDT KNX",
+    "Gira KNX",
+    "Siemens LOGO 8",
+    "Benning Tester",
+    "Fluke Messgerät",
+    "Gossen Metrawatt Profitest",
+    "Loxone Miniserver",
+]
 
 
 @dataclass
 class Settings:
-    # Datenbank (Supabase)
-    supabase_url: str = os.getenv("SUPABASE_URL", "")
-    supabase_key: str = os.getenv("SUPABASE_SERVICE_ROLE_KEY", "")
+    # --- Datenbank (Supabase) ---
+    supabase_url: str = _env_str("SUPABASE_URL", "").rstrip("/")
+    supabase_key: str = _env_str("SUPABASE_SERVICE_ROLE_KEY", "")
 
-    # KI-Bewertung (Gemini API)
-    gemini_api_key: str = os.getenv("GEMINI_API_KEY", "")
-    gemini_model: str = os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite")
+    # --- KI-Bewertung (Gemini API) ---
+    gemini_api_key: str = _env_str("GEMINI_API_KEY", "")
+    gemini_model: str = _env_str("GEMINI_MODEL", "gemini-3.5-flash-lite")
+    max_gemini_calls_per_run: int = _env_int("MAX_GEMINI_CALLS_PER_RUN", 25)
+    gemini_delay_sec: float = _env_float("GEMINI_DELAY_SEC", 0.4)
 
-    # Offizielle eBay Developer API (Browse API)
-    ebay_client_id: str = os.getenv("EBAY_CLIENT_ID", "")
-    ebay_client_secret: str = os.getenv("EBAY_CLIENT_SECRET", "")
-    ebay_env: str = os.getenv("EBAY_ENV", "production")  # 'production' oder 'sandbox'
-    ebay_marketplace_id: str = os.getenv("EBAY_MARKETPLACE_ID", "EBAY_DE")
-    ebay_limit_per_query: int = int(os.getenv("EBAY_LIMIT_PER_QUERY", "20"))
+    # --- Offizielle eBay Developer API (Browse API) ---
+    ebay_client_id: str = _env_str("EBAY_CLIENT_ID", "")
+    ebay_client_secret: str = _env_str("EBAY_CLIENT_SECRET", "")
+    ebay_env: str = _env_str("EBAY_ENV", "production").lower()
+    ebay_marketplace_id: str = _env_str("EBAY_MARKETPLACE_ID", "EBAY_DE")
+    ebay_limit_per_query: int = _env_int("EBAY_LIMIT_PER_QUERY", 25)
+    ebay_buying_options: str = _env_str("EBAY_BUYING_OPTIONS", "FIXED_PRICE")
+    ebay_include_ending_auctions: bool = _env_bool("EBAY_INCLUDE_ENDING_AUCTIONS", True)
+    auction_max_hours_left: float = _env_float("AUCTION_MAX_HOURS_LEFT", 6.0)
+    ebay_min_price_eur: float = _env_float("EBAY_MIN_PRICE_EUR", 25.0)
+    ebay_max_price_ratio: float = _env_float("EBAY_MAX_PRICE_RATIO", 1.05)
+    ebay_item_location: str = _env_str("EBAY_ITEM_LOCATION", "DE")
 
-    # Benachrichtigung 1: ntfy.sh (kostenlose Android/iOS Push-App, kein Telegram)
-    ntfy_topic: str = os.getenv("NTFY_TOPIC", "")
-    ntfy_server: str = os.getenv("NTFY_SERVER", "https://ntfy.sh")
-    ntfy_token: str = os.getenv("NTFY_TOKEN", "")
+    # --- Schatzsuche / Discovery-Modus ---
+    enable_discovery: bool = _env_bool("ENABLE_DISCOVERY", True)
+    discovery_limit_per_query: int = _env_int("DISCOVERY_LIMIT_PER_QUERY", 15)
+    discovery_min_price_eur: float = _env_float("DISCOVERY_MIN_PRICE_EUR", 50.0)
+    discovery_max_price_eur: float = _env_float("DISCOVERY_MAX_PRICE_EUR", 850.0)
+    discovery_queries: List[str] = field(
+        default_factory=lambda: _env_list("DISCOVERY_QUERIES", DEFAULT_DISCOVERY_QUERIES)
+    )
+    discovery_safety_haircut: float = _env_float("DISCOVERY_SAFETY_HAIRCUT", 0.90)
 
-    # Benachrichtigung 2: E-Mail (Resend API oder Standard-SMTP wie Gmail)
-    resend_api_key: str = os.getenv("RESEND_API_KEY", "")
-    email_from: str = os.getenv("EMAIL_FROM", "")
-    email_to: str = os.getenv("EMAIL_TO", "")
-    smtp_host: str = os.getenv("SMTP_HOST", "smtp.gmail.com")
-    smtp_port: int = int(os.getenv("SMTP_PORT", "587"))
-    smtp_user: str = os.getenv("SMTP_USER", "")
-    smtp_pass: str = os.getenv("SMTP_PASS", "")
+    # --- Benachrichtigungen (ntfy + E-Mail) ---
+    ntfy_topic: str = _env_str("NTFY_TOPIC", "")
+    ntfy_server: str = _env_str("NTFY_SERVER", "https://ntfy.sh")
+    ntfy_token: str = _env_str("NTFY_TOKEN", "")
+    timezone: str = _env_str("TIMEZONE", "Europe/Berlin")
+    quiet_hours: str = _env_str("QUIET_HOURS", "22-07")  # z. B. "22-07" oder "off"
+    quiet_mode: str = _env_str("QUIET_MODE", "silent").lower()  # "silent" (priority=min) | "mute"
+    mega_deal_profit_eur: float = _env_float("MEGA_DEAL_PROFIT_EUR", 150.0)
 
-    # Dashboard-Link fuer Klick-Buttons in Push & E-Mail
-    dashboard_url: str = os.getenv("DASHBOARD_URL", "https://dein-dashboard.example")
+    resend_api_key: str = _env_str("RESEND_API_KEY", "")
+    email_from: str = _env_str("EMAIL_FROM", "")
+    email_to: str = _env_str("EMAIL_TO", "")
+    smtp_host: str = _env_str("SMTP_HOST", "smtp.gmail.com")
+    smtp_port: int = _env_int("SMTP_PORT", 587)
+    smtp_user: str = _env_str("SMTP_USER", "")
+    smtp_pass: str = _env_str("SMTP_PASS", "")
+    send_mail_on: List[str] = field(
+        default_factory=lambda: [x.upper() for x in _env_list("SEND_MAIL_ON", ["BUY"])]
+    )
+    dashboard_url: str = _env_str("DASHBOARD_URL", "")
 
-    # Harte Geschaeftsregeln (6-Stunden-Wochenplan)
-    min_profit_eur: float = float(os.getenv("MIN_PROFIT_EUR", "60.0"))
-    min_margin_pct: float = float(os.getenv("MIN_MARGIN_PCT", "25.0"))
-    tax_reserve_rate: float = float(os.getenv("TAX_RESERVE_RATE", "0.35"))
-    max_working_capital_eur: float = float(os.getenv("MAX_WORKING_CAPITAL_EUR", "1500.0"))
-    slow_mover_days: int = int(os.getenv("SLOW_MOVER_DAYS", "60"))
+    # --- Harte Geschaeftsregeln (6-Stunden-Wochenplan) ---
+    min_profit_eur: float = _env_float("MIN_PROFIT_EUR", 60.0)
+    min_margin_pct: float = _env_float("MIN_MARGIN_PCT", 25.0)
+    negotiate_min_ratio: float = _env_float("NEGOTIATE_MIN_RATIO", 0.72)  # bis 28 % unter Angebot
+    best_offer_min_ratio: float = _env_float("BEST_OFFER_MIN_RATIO", 0.68)  # bis 32 % bei Preisvorschlag
+    default_shipping_eur: float = _env_float("DEFAULT_SHIPPING_EUR", 7.0)
+    default_fee_pct: float = _env_float("DEFAULT_FEE_PCT", 0.0)  # 0 % Kleinanzeigen, ca. 11 % eBay
+    tax_reserve_rate: float = _env_float("TAX_RESERVE_RATE", 0.35)
+    max_working_capital_eur: float = _env_float("MAX_WORKING_CAPITAL_EUR", 1500.0)
+    slow_mover_days: int = _env_int("SLOW_MOVER_DAYS", 60)
+    save_passed_deals: bool = _env_bool("SAVE_PASSED_DEALS", True)
 
-    bad_words: List[str] = field(default_factory=lambda: [
-        "defekt", "bastler", "suche", "kaputt", "wasserschaden",
-        "ersatzteil", "ungetestet", "gesucht", "kaufgesuch", "leerpaket"
-    ])
+    # --- Bad Words ---
+    bad_words: List[str] = field(
+        default_factory=lambda: sorted(
+            set(
+                DEFAULT_BAD_WORDS
+                + [w.lower() for w in _env_list("EXTRA_BAD_WORDS", [])]
+            )
+        )
+    )
+
+    def parse_quiet_hours(self) -> Tuple[int, int] | None:
+        raw = (self.quiet_hours or "").strip().lower()
+        if not raw or raw in ("off", "none", "false", "0"):
+            return None
+        if "-" not in raw:
+            return None
+        try:
+            start_s, end_s = raw.split("-", 1)
+            start_h = int(start_s.strip()) % 24
+            end_h = int(end_s.strip()) % 24
+            return (start_h, end_h)
+        except ValueError:
+            return None
 
 
 settings = Settings()
