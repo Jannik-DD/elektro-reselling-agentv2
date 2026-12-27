@@ -377,6 +377,17 @@ def process_listing(
     )
 
     verdict = metrics["verdict"]
+    risk_note = eval_data.get("risk_note", "")
+
+    # Verdachts-Bremse: < 35 % vom Ref-Wert ist oft Altgeraet, Zubehoer oder Defekt
+    if verdict == "BUY" and resale > 0 and price < resale * 0.35:
+        verdict = "NEGOTIATE"
+        metrics["deal_score"] = min(metrics["deal_score"], 55)
+        risk_note = (
+            f"VERDACHT (< 35 % vom Ref-Wert) - Generation/Zubehoer/Defekt pruefen! "
+            f"{risk_note}"
+        ).strip()
+
     should_alert = verdict in ("BUY", "NEGOTIATE")
 
     print(
@@ -397,7 +408,7 @@ def process_listing(
         "est_profit": metrics["est_profit"],
         "margin_pct": metrics["margin_pct"],
         "target_buy_price": metrics["target_buy_price"],
-        "risk_note": eval_data.get("risk_note", ""),
+        "risk_note": risk_note,
         "negotiation_msg": eval_data.get("negotiation_msg", ""),
         "listing_draft": eval_data.get("listing_draft", ""),
         "verdict": verdict,
