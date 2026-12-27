@@ -375,26 +375,32 @@ def fetch_ebay_listings(
     for ref in refs:
         if ref.get("active") is False:
             continue
-        resale = float(ref.get("avg_resale_price") or 0)
-        max_price = resale * settings.ebay_max_price_ratio if resale > 0 else None
-        for q in build_queries_for_ref(ref):
-            qkey = _WS_RE.sub(" ", q).strip().lower()
-            if qkey in query_tasks:
-                stats["deduped_queries"] += 1
-                t = query_tasks[qkey]
-                t["hint_ref_codes"].append(ref.get("model_code"))
-                if max_price is not None:
-                    t["max_price"] = max(t["max_price"] or 0.0, max_price)
-            else:
-                query_tasks[qkey] = {
-                    "query": q,
-                    "mode": "reference",
-                    "min_price": settings.ebay_min_price_eur,
-                    "max_price": max_price,
-                    "limit": settings.ebay_limit_per_query,
-                    "hint_ref_codes": [ref.get("model_code")],
-                }
-                stats["ref_queries"] += 1
+          resale = float(ref.get("avg_resale_price") or 0)
+      min_price = (
+          max(settings.ebay_min_price_eur, resale * settings.ebay_min_price_ratio)
+          if resale > 0
+          else settings.ebay_min_price_eur
+      )
+      max_price = resale * settings.ebay_max_price_ratio if resale > 0 else None
+      for q in build_queries_for_ref(ref):
+          qkey = _WS_RE.sub(" ", q).strip().lower()
+          if qkey in query_tasks:
+              stats["deduped_queries"] += 1
+              t = query_tasks[qkey]
+              t["hint_ref_codes"].append(ref.get("model_code"))
+              t["min_price"] = min(t["min_price"], min_price)
+              if max_price is not None:
+                  t["max_price"] = max(t["max_price"] or 0.0, max_price)
+          else:
+              query_tasks[qkey] = {
+                  "query": q,
+                  "mode": "reference",
+                  "min_price": min_price,
+                  "max_price": max_price,
+                  "limit": settings.ebay_limit_per_query,
+                  "hint_ref_codes": [ref.get("model_code")],
+              }
+              stats["ref_queries"] += 1
 
     run_discovery = settings.enable_discovery if enable_discovery is None else enable_discovery
     if run_discovery and settings.discovery_queries:
