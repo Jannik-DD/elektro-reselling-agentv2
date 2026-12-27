@@ -1,23 +1,64 @@
 import argparse
 import json
+import os
+import re
 import time
-from typing import Any, Dict, List, Optional, Set
+from datetime import datetime, timezone
+from typing import Any, Dict, List, Optional, Set, Tuple
 
 from config import settings
 from notifier import notify_top_deal
 
+_RETRY_IN_RE = re.compile(r"retry\s+in\s+([0-9]+(?:\.[0-9]+)?)\s*s", re.I)
 
-def hard_filter(title: str, desc: str, price: float) -> Optional[str]:
+
+class GeminiRateLimitError(RuntimeError):
+    """Signalisiert ein erschöpftes Gemini-Minuten/Tageskontingent (429)."""
+
+
+def normalize_code(code: Optional[str]) -> str:
+    """Normalisiert Modellcodes fuer robusten Abgleich (2096 00 == 209600, erhaelt .02/.03)."""
+    if not code:
+        return ""
+    return re.sub(r"[\s_\-]+", "", str(code).strip().lower())
+
+
+def _term_matches(term: str, text_lower: str) -> bool:
+    """Prueft Mehrwort-Phrasen per Substring und Einzelwoerter/Codes per Wortgrenze."""
+    t = term.strip().lower()
+    if not t:
+        return False
+    if " " in t or "," in t:
+        return t in text_lower
+    pattern = rf"(?<![a-z0-9]){re.escape(t)}(?![a-z0-9])"
+    return bool(re.search(pattern, text_lower))
+
+
+def parse_exclude_words(raw: Optional[str]) -> List[str]:
+    if not raw:
+        return []
+    return [part.strip().lower() for part in str(raw).split(",") if part.strip()]
+
+
+def hard_filter(
+    title: str,
+    desc: str,
+    price: float,
+    extra_excludes: Optional[List[str]] = None,
+) -> Optional[str]:
     """
     Prueft offensichtliche Ausschlusskriterien ohne KI-Kosten.
     Gibt None zurueck wenn OK, sonst den kurzen Ablehnungsgrund.
     """
     if price < settings.ebay_min_price_eur:
         return f"Preis {price:.0f} EUR < Minimum {settings.ebay_min_price_eur:.0f} EUR"
-    text = f"{title} {desc}".lower()
+    text_lower = f"{title} {desc}".lower()
     for bad in settings.bad_words:
-        if bad in text:
+        if _term_matches(bad, text_lower):
             return f"Bad-Word '{bad}'"
+    for ex in (extra_excludes or []):
+        if _term_matches(ex, text_lower):
+            return f"Ref-Sperrwort '{ex}'"
     return None
 
 
@@ -27,7 +68,7 @@ def get_working_capital_used(sb: Any) -> float:
 
 
 def get_existing_external_ids(sb: Any) -> Set[str]:
-    """Laedt alle bereits bekannten Inserats-IDs in einem einzigen DB-Call."""
+    """Laedt alle bereits bekannten Inserats-IDs in Batches."""
     existing: Set[str] = set()
     page_size = 1000
     offset = 0
@@ -66,8 +107,9 @@ def calculate_deal_metrics(
     has_best_offer: bool = False,
     condition_label: str = "",
     risk_note: str = "",
+    confidence: str = "high",
 ) -> Dict[str, Any]:
-    """Berechnet Gewinn, Marge, Ziel-Gebot, Ampel-Urteil und Deal-Score (0-100)."""
+    """Berechnet Gewinn, Marge, Ziel-Gebot, Verdachts-Bremse, Urteil und Score (0-100)."""
     fees = resale * (fee_pct / 100.0)
     profit_at_ask = resale - ask_price - shipping - fees
     margin_at_ask = (profit_at_ask / ask_price) * 100.0 if ask_price > 0 else 0.0
@@ -85,35 +127,48 @@ def calculate_deal_metrics(
         verdict = "PASS"
         final_target = hard_max_buy
 
-    # Deal-Score (0 bis 100) fuer schnelle Priorisierung im Dashboard & Push
     effective_profit = profit_at_ask if verdict == "BUY" else (resale - final_target - shipping - fees)
     effective_margin = margin_at_ask if verdict == "BUY" else (
         (effective_profit / final_target) * 100.0 if final_target > 0 else 0.0
     )
 
-    score = 0
-    if verdict == "BUY":
-        score += 55
-    elif verdict == "NEGOTIATE":
-        score += 32
-    else:
-        score += 5
-
-    # Gewinn- & Margen-Punkte
+    score = 55 if verdict == "BUY" else (32 if verdict == "NEGOTIATE" else 5)
     score += min(25, max(0, int((effective_profit - 40) / 6)))
     score += min(15, max(0, int((effective_margin - 20) / 4)))
 
-    # Zustands- & Verhandlungs-Boni
     cond_l = (condition_label or "").lower()
     if any(k in cond_l for k in ("new", "neu", "ovp", "open box")):
         score += 7
     if has_best_offer and verdict == "NEGOTIATE":
         score += 8
 
-    # Risiko-Abzug
     risk_l = (risk_note or "").lower()
-    if any(k in risk_l for k in ("fehlt", "ohne", "unklar", "pruefen", "prüfen", "alt", "gebrauchsspur")):
+    if any(k in risk_l for k in ("fehlt", "ohne", "unklar", "pruefen", "prüfen", "alt", "gebrauchsspur", "netzteil")):
         score -= 6
+
+    suspicious_flag = False
+    warnings: List[str] = []
+
+    # V4 Verdachts-Bremse: < 35 % vom Ref-Wert = oft Altgeraet, Zubehoer oder Defekt!
+    if verdict == "BUY" and resale > 0 and ask_price < resale * settings.suspicious_price_ratio:
+        verdict = "NEGOTIATE"
+        suspicious_flag = True
+        score = min(score, 50)
+        warnings.append(
+            f"VERDACHT (< {int(settings.suspicious_price_ratio * 100)} % vom Ref-Wert) - "
+            f"Generation/MPN/Zubehoer/Defekt pruefen!"
+        )
+
+    # Niedrige KI-Sicherheit ebenfalls auf NEGOTIATE deckeln
+    conf_l = (confidence or "medium").lower()
+    if verdict == "BUY" and conf_l == "low" and not settings.allow_low_confidence_buy:
+        verdict = "NEGOTIATE"
+        suspicious_flag = True
+        score = min(score, 52)
+        warnings.append("KI-Sicherheit NIEDRIG - Modell/Generation manuell pruefen!")
+
+    if conf_l == "low":
+        score -= 10
 
     score = max(0, min(100, score))
 
@@ -124,13 +179,15 @@ def calculate_deal_metrics(
         "target_buy_price": round(final_target, 2),
         "verdict": verdict,
         "deal_score": score,
+        "suspicious_flag": suspicious_flag,
+        "warning_prefix": " ".join(warnings),
     }
 
 
 def _call_gemini_json(client: Any, prompt: str) -> Dict[str, Any]:
-    """Ruft Gemini mit einfachem Retry/Backoff auf und gibt geparstes JSON zurueck."""
+    """Ruft Gemini mit sauberer 429-Retry-After-Erkennung auf."""
     last_exc: Optional[Exception] = None
-    for attempt in range(3):
+    for attempt in range(2):
         try:
             response = client.models.generate_content(
                 model=settings.gemini_model,
@@ -140,9 +197,25 @@ def _call_gemini_json(client: Any, prompt: str) -> Dict[str, Any]:
             return json.loads(response.text)
         except Exception as exc:
             last_exc = exc
-            msg = str(exc).lower()
-            if any(code in msg for code in ("429", "503", "500", "resource_exhausted", "unavailable")):
-                time.sleep(2.0 * (attempt + 1))
+            msg = str(exc)
+            msg_l = msg.lower()
+            is_429 = "429" in msg_l or "resource_exhausted" in msg_l
+            is_transient = any(code in msg_l for code in ("503", "500", "unavailable"))
+
+            if is_429:
+                # Tageslimit nicht unnoetig warten!
+                if "per day" in msg_l or "perday" in msg_l:
+                    raise GeminiRateLimitError(f"Gemini Tageslimit erreicht: {msg[:180]}") from exc
+                match = _RETRY_IN_RE.search(msg)
+                wait_s = float(match.group(1)) + 2.0 if match else 18.0
+                if attempt == 0 and wait_s <= settings.gemini_max_retry_wait_sec:
+                    print(f"  [Gemini 429] Warte {wait_s:.0f}s vor erneutem Versuch...")
+                    time.sleep(wait_s)
+                    continue
+                raise GeminiRateLimitError(f"Gemini Rate-Limit (429): {msg[:180]}") from exc
+
+            if is_transient and attempt == 0:
+                time.sleep(3.0)
                 continue
             raise
     if last_exc:
@@ -155,7 +228,7 @@ def evaluate_reference_listing(
     listing: Dict,
     candidate_refs: List[Dict],
 ) -> Dict[str, Any]:
-    """Bewertet ein Inserat streng gegen die passenden Referenzartikel."""
+    """Strenge V4-Bewertung inklusive Artikelbeschreibung, MPN & Generationen-Check."""
     compact_refs = [
         {
             "brand": r.get("brand"),
@@ -167,17 +240,20 @@ def evaluate_reference_listing(
         for r in candidate_refs
     ]
     prompt = f"""
-Du bist ein sehr kritischer, technischer Ankaufs-Bewerter fuer Elektro-, KNX-, Smart-Home-, Messtechnik- und Profi-Werkzeug-Hardware (Handwerksmeister-Niveau).
+Du bist ein extrem kritischer technischer Ankaufs-Pruefer fuer Elektro-, KNX-, Smart-Home-, Messtechnik- und Profi-Werkzeug-Hardware (Elektromeister-Niveau).
 
-Pruefe streng, ob dieses eBay-Inserat EINDEUTIG einem Artikel aus der Referenzliste entspricht.
-Sortiere gnadenlos aus (`condition_ok: false` oder `matched_model_code: null`), wenn:
-- es nur Zubehoer, ein Rahmen, eine Abdeckung, ein Kabel, ein Netzteil oder eine leere OVP ist
-- es eine aeltere/schwaechere Generation ist (z. B. Siemens LOGO 0BA6/0BA7 statt 8.4, altes Modell statt Nachfolger)
-- ein Defekt, Bastlerzustand, ungetestet oder fehlende Hauptkomponente erkennbar ist.
+WICHTIGSTE REGEL (Schutz vor Fehlkaufen wie alten SV-SERVERN oder Einzel-Netzteilen!):
+Pruefe Titel, Zustandsbeschreibung, Artikelmerkmale (MPN/Herstellernummer) UND Beschreibungstext genau.
+Setze `condition_ok: false` oder `is_exact_generation: false`, wenn:
+- es nur Zubehoer, ein Rahmen, eine Abdeckung, ein Kabel, ein einzelnes Netzteil (z. B. "12V 0,5A"), oder eine leere OVP ist
+- es eine aeltere/veraltete Hardware-Generation ist (z. B. Siemens LOGO 0BA0-0BA7 statt 8.3/8.4, alter HomeServer 3 statt HS4, alter SV-SERVER, alter Loxone Miniserver Gen. 1 statt Gen. 2)
+- ein Defekt, Bastlerzustand, ungetestet, Sperre/fehlendes Passwort oder eine fehlende Hauptkomponente erkennbar ist.
+- Wenn die Generation/MPN im Inserat unklar ist, setze `confidence: "low"` (nicht `"high"`!).
 
 Inserat:
 - Titel: {listing['title']}
-- Details: {listing.get('description', '')}
+- Details & Beschreibung:
+{listing.get('description', '')}
 - Gesamtpreis inkl. Einkaufsversand: {float(listing['price']):.2f} EUR
 
 Referenzliste (JSON):
@@ -186,8 +262,10 @@ Referenzliste (JSON):
 Antworte ausschliesslich als valides JSON:
 {{
   "matched_model_code": "exakter model_code aus der Referenzliste oder null",
+  "is_exact_generation": true,
   "condition_ok": true,
-  "risk_note": "knapper technischer Hinweis zu Zustand/Zubehoer/Generation (max 1 Satz)",
+  "confidence": "high",
+  "risk_note": "knapper technischer Hinweis zu Generation/MPN/Zubehoer/Zustand (max 1 Satz)",
   "target_buy_price": 150,
   "negotiation_msg": "kurze, menschliche Nachricht auf Deutsch ohne KI-Floskeln (max 3 Saetze, konkreter Preisvorschlag)",
   "listing_draft": "sachlicher Verkaufstext fuer Kleinanzeigen/eBay (Titel + 4 kurze Stichpunkte inkl. Fachpruefung & Lieferumfang)"
@@ -201,32 +279,33 @@ def evaluate_discovery_listing(
     listing: Dict,
     refs: List[Dict],
 ) -> Dict[str, Any]:
-    """
-    Schatzsuche-Modus: Erkennt sowohl Treffer aus der Referenzliste als auch
-    andere hochliquide Marken-Schnaeppchen (KNX, JUNG, MDT, Gira, Siemens, Fluke, Benning, Gossen Metrawatt, Loxone, Klauke, Knipex, SMA).
-    """
+    """Strenger V4-Schatzsuche-Modus mit Detailbeschreibung & MPN-Check."""
     ref_codes = [f"{r.get('brand')} {r.get('model_code')} ({r.get('avg_resale_price')} EUR)" for r in refs[:40]]
     prompt = f"""
 Du bist ein sehr konservativer Elektro-Reselling-Profi (Elektromeister).
-Analysiere dieses Inserat aus der breiten Schatzsuche.
+Analysiere dieses Inserat inklusive Beschreibung und Artikelmerkmalen.
 
 Regeln:
 1. Pruefe zuerst, ob es exakt einem unserer Referenzartikel entspricht: {', '.join(ref_codes)}.
-2. Wenn nicht, pruefe ob es ein hochwertiges, gefragtes Markenprodukt oder Marken-Konvolut aus Elektro/KNX/Smart-Home/Messtechnik/Werkzeug ist, das realistisch und schnell fuer mindestens 140 EUR gebraucht weiterverkauft werden kann.
-3. Schaetze `est_resale_price` SEHR KONSERVATIV (realer verkaufter Gebrauchtpreis auf eBay/Kleinanzeigen, NIEMALS UVP/Listenpreis!). Wenn du den realen Marktpreis nicht sicher kennst oder das Teil unklar/Zubehoer/alt ist, setze `is_interesting: false`.
+2. Wenn nicht, pruefe ob es ein hochwertiges, gefragtes Markenprodukt oder Marken-Konvolut (KNX, JUNG, MDT, Gira, Siemens, Fluke, Benning, Gossen Metrawatt, Loxone, SMA, go-e, Klauke) ist, das realistisch fuer mindestens {int(settings.min_discovery_resale_eur)} EUR gebraucht weiterverkauft werden kann.
+3. Sortiere veraltete Geraete, einzelne Netzteile, Rahmen, Abdeckungen, leere Kartons und unklare Konvolute rigoros aus (`condition_ok: false` oder `is_interesting: false`).
+4. Schaetze `est_resale_price` SEHR KONSERVATIV (real verkaufter Gebrauchtpreis, NIEMALS UVP!). Wenn unsicher -> `confidence: "low"` oder `is_interesting: false`.
 
 Inserat:
 - Titel: {listing['title']}
-- Details: {listing.get('description', '')}
+- Details & Beschreibung:
+{listing.get('description', '')}
 - Gesamtpreis inkl. Einkaufsversand: {float(listing['price']):.2f} EUR
 
 Antworte ausschliesslich als valides JSON:
 {{
   "matched_model_code": "exakter model_code aus Referenzliste oder null",
+  "is_exact_generation": true,
   "is_interesting": true,
   "condition_ok": true,
+  "confidence": "medium",
   "est_resale_price": 260,
-  "risk_note": "knapper technischer Risiko-/Vollstaendigkeitshinweis (max 1 Satz)",
+  "risk_note": "knapper technischer Risiko-/Generations-/Vollstaendigkeitshinweis (max 1 Satz)",
   "target_buy_price": 160,
   "negotiation_msg": "kurze, freundliche Nachricht auf Deutsch (max 3 Saetze)",
   "listing_draft": "sachlicher Verkaufstext fuer Kleinanzeigen/eBay (Titel + 4 kurze Stichpunkte)"
@@ -236,33 +315,83 @@ Antworte ausschliesslich als valides JSON:
 
 
 def _insert_deal_row(sb: Any, row: Dict[str, Any]) -> Dict[str, Any]:
-    """Speichert Deal-Zeile; faellt sauber auf V2-Spalten zurueck, falls SQL-Upgrade noch aussteht."""
+    """Speichert Deal-Zeile; faellt sauber auf V3/V2-Spalten zurueck, falls SQL-Upgrade noch aussteht."""
     try:
         return sb.table("deals").insert(row).execute().data[0]
     except Exception as exc:
-        if "column" in str(exc).lower() and "does not exist" in str(exc).lower():
-            v2_keys = {
+        msg_l = str(exc).lower()
+        if "column" in msg_l and "does not exist" in msg_l:
+            v3_keys = {
                 "external_id", "source", "url", "title", "description", "ask_price",
                 "matched_model_code", "est_resale_price", "est_profit", "margin_pct",
                 "target_buy_price", "risk_note", "negotiation_msg", "listing_draft",
-                "verdict", "status",
+                "verdict", "status", "deal_score", "buying_options", "condition_label",
+                "discovery_mode",
             }
-            slim_row = {k: v for k, v in row.items() if k in v2_keys}
-            return sb.table("deals").insert(slim_row).execute().data[0]
+            try:
+                return sb.table("deals").insert({k: v for k, v in row.items() if k in v3_keys}).execute().data[0]
+            except Exception:
+                v2_keys = v3_keys - {"deal_score", "buying_options", "condition_label", "discovery_mode"}
+                return sb.table("deals").insert({k: v for k, v in row.items() if k in v2_keys}).execute().data[0]
         raise
+
+
+def _record_agent_run(sb: Any, telemetry: Dict[str, Any]) -> None:
+    """Speichert kompakte Lauf-Telemetrie in `agent_runs` (ignoriert fehlende Tabelle sauber)."""
+    try:
+        sb.table("agent_runs").insert(telemetry).execute()
+    except Exception as exc:
+        if "agent_runs" not in str(exc).lower() and "does not exist" not in str(exc).lower():
+            print(f"[Telemetrie-Hinweis] agent_runs konnte nicht geschrieben werden: {exc}")
+
+
+def _write_github_summary(telemetry: Dict[str, Any], highlights: List[str]) -> None:
+    """Schreibt eine kompakte Uebersicht in das GitHub Actions Job Summary."""
+    summary_path = os.getenv("GITHUB_STEP_SUMMARY")
+    if not summary_path:
+        return
+    try:
+        lines = [
+            "### Elektro-Reselling Agent V4 — Lauf-Uebersicht",
+            "",
+            "| Kennzahl | Wert |",
+            "| :--- | :--- |",
+            f"| Status | `{telemetry['status']}` |",
+            f"| Dauer | {telemetry['duration_sec']:.1f} s |",
+            f"| Aktive Referenzen / Queries | {telemetry['refs_active']} Refs / {telemetry['queries_run']} Queries |",
+            f"| Gefunden (Gesamt / NEU) | {telemetry['listings_total']} / {telemetry['listings_new']} |",
+            f"| Detail-Abrufe (Beschreibung/MPN) | {telemetry['detail_calls']} |",
+            f"| Gemini-Calls | {telemetry['gemini_calls']} |",
+            f"| **BUY / NEGOTIATE** | **{telemetry['buy_count']} BUY / {telemetry['negotiate_count']} NEGOTIATE** |",
+            f"| PASS / Price-Skip / Filter / No-Match | {telemetry['pass_count']} / {telemetry['price_skip_count']} / {telemetry['filter_count']} / {telemetry['no_match_count']} |",
+            f"| Fehler / Rate-Limited | {telemetry['error_count']} / {telemetry['rate_limited']} |",
+        ]
+        if highlights:
+            lines.extend(["", "#### Top-Funde in diesem Lauf"])
+            lines.extend([f"- {h}" for h in highlights[:10]])
+        with open(summary_path, "a", encoding="utf-8") as f:
+            f.write("\n".join(lines) + "\n")
+    except Exception:
+        pass
 
 
 def process_listing(
     sb: Any,
+    ebay_client: Any,
     gemini_client: Any,
     listing: Dict,
     refs: List[Dict],
-    refs_by_code: Dict[str, Dict],
+    refs_by_norm_code: Dict[str, Dict],
+    detail_budget_left: int,
     dry_run: bool = False,
 ) -> Dict[str, Any]:
     """
-    Verarbeitet ein einzelnes Inserat.
-    Gibt ein Status-Objekt zurueck: {'outcome': ..., 'gemini_used': bool, 'verdict': ...}
+    Verarbeitet ein einzelnes Inserat in 5 Stufen:
+      1. Titel-Hard-Filter (0 Kosten)
+      2. Preis-Schnellcheck (0 Kosten, KEIN DB-Lock -> Preisstuerze werden spaeter erneut erkannt!)
+      3. eBay Detail-Abruf (Beschreibung + Artikelmerkmale/MPN) + 2. Hard-Filter
+      4. Gemini-Bewertung (mit MPN & Generationen-Pruefung)
+      5. Harte Kalkulation + Verdachts-Bremse (< 35 % / low confidence) + Benachrichtigung
     """
     price = float(listing["price"])
     title = listing["title"]
@@ -270,41 +399,95 @@ def process_listing(
     mode = listing.get("discovery_mode", "reference")
     has_best_offer = bool(listing.get("has_best_offer", False))
 
-    # 1. Hard-Filter (0 KI-Kosten)
-    bad_reason = hard_filter(title, desc, price)
+    # Hint-Referenzen sammeln
+    hint_codes = listing.get("hint_ref_codes") or ([listing["hint_ref_code"]] if listing.get("hint_ref_code") else [])
+    hint_refs = [refs_by_norm_code[normalize_code(c)] for c in hint_codes if normalize_code(c) in refs_by_norm_code]
+    primary_ref = hint_refs[0] if hint_refs else None
+
+    # Ref-spezifische Sperrwoerter zusammenfuehren (nur bei eindeutigem Hint)
+    ref_excludes: List[str] = []
+    if len(hint_refs) == 1:
+        ref_excludes = parse_exclude_words(hint_refs[0].get("exclude_words"))
+
+    # 1. Titel-Hard-Filter (0 KI-Kosten)
+    bad_reason = hard_filter(title, desc, price, extra_excludes=ref_excludes)
     if bad_reason:
         print(f"  [FILTER] {price:.0f} EUR | {bad_reason} | {title[:65]}")
-        return {"outcome": "filtered", "gemini_used": False}
+        return {"outcome": "filtered", "gemini_used": False, "detail_used": False}
 
-    # 2. Preis-Schnellcheck fuer Referenz-Inserate (spart Gemini-Tokens!)
-    hint_code = listing.get("hint_ref_code")
-    hint_ref = refs_by_code.get(hint_code) if hint_code else None
-    if mode == "reference" and hint_ref:
-        ref_resale = float(hint_ref["avg_resale_price"])
-        ref_ship = float(hint_ref.get("typical_shipping") or settings.default_shipping_eur)
-        ref_fee = float(hint_ref.get("platform_fee_pct") or settings.default_fee_pct)
-        hard_max = compute_hard_max_buy(ref_resale, ref_ship, ref_fee)
+    # 2. Preis-Schnellcheck fuer Referenz-Inserate (nimmt den hoechsten Ref-Wert bei Multi-Match)
+    if mode == "reference" and hint_refs:
+        best_max_ask = 0.0
+        best_resale = 0.0
+        best_code = ""
         min_ratio = settings.best_offer_min_ratio if has_best_offer else settings.negotiate_min_ratio
-        max_viable_ask = (hard_max / min_ratio) if min_ratio > 0 else hard_max
-        if price > max_viable_ask * 1.03:  # 3 % Puffer
+        for r in hint_refs:
+            r_resale = float(r["avg_resale_price"])
+            r_ship = float(r.get("typical_shipping") or settings.default_shipping_eur)
+            r_fee = float(r.get("platform_fee_pct") or settings.default_fee_pct)
+            h_max = compute_hard_max_buy(r_resale, r_ship, r_fee)
+            m_ask = (h_max / min_ratio) if min_ratio > 0 else h_max
+            if m_ask > best_max_ask:
+                best_max_ask = m_ask
+                best_resale = r_resale
+                best_code = r["model_code"]
+        if price > best_max_ask * 1.03:
             print(
-                f"  [PRICE-SKIP] {price:.0f} EUR > max. sinnvoll {max_viable_ask:.0f} EUR "
-                f"(Ref {hint_code}: {ref_resale:.0f} EUR) | {title[:55]}"
+                f"  [PRICE-SKIP] {price:.0f} EUR > max. sinnvoll {best_max_ask:.0f} EUR "
+                f"(Ref {best_code}: {best_resale:.0f} EUR) | {title[:55]}"
             )
-            return {"outcome": "price_skip", "gemini_used": False}
+            return {"outcome": "price_skip", "gemini_used": False, "detail_used": False}
 
-    # 3. KI-Bewertung
-    if mode == "reference" and hint_ref:
-        # Uebergib Primaer-Ref + gleiche Marke fuer saubere Abgrenzung
-        same_brand = [r for r in refs if (r.get("brand") or "").lower() == (hint_ref.get("brand") or "").lower()]
-        eval_data = evaluate_reference_listing(gemini_client, listing, same_brand or [hint_ref])
-    else:
-        eval_data = evaluate_discovery_listing(gemini_client, listing, refs)
+    # 3. eBay Detail-Abruf (nur fuer echte Kandidaten!)
+    detail_used = False
+    if settings.fetch_item_details and detail_budget_left > 0 and ebay_client is not None:
+        try:
+            listing = ebay_client.get_item_details(listing)
+            detail_used = bool(listing.get("item_details_loaded"))
+            desc = listing.get("description", desc)
+        except Exception as exc:
+            print(f"  [Detail-Hinweis] {listing.get('id')}: {exc}")
 
-    if settings.gemini_delay_sec > 0:
-        time.sleep(settings.gemini_delay_sec)
+    # Zweiter Hard-Filter auf voller Beschreibung & Artikelmerkmalen!
+    if detail_used:
+        full_text = listing.get("full_text_for_filter", desc)
+        bad_reason_2 = hard_filter(title, full_text, price, extra_excludes=ref_excludes)
+        if bad_reason_2:
+            print(f"  [FILTER-DETAIL] {price:.0f} EUR | {bad_reason_2} | {title[:60]}")
+            # Auch in deals als ignored sichern? Ja, sonst laden wir Details beim naechsten Mal wieder!
+            if not dry_run and settings.save_passed_deals:
+                _insert_deal_row(
+                    sb,
+                    {
+                        "external_id": str(listing["id"]),
+                        "source": listing.get("source", "ebay"),
+                        "url": listing["url"],
+                        "title": title,
+                        "description": desc[:1500],
+                        "ask_price": price,
+                        "matched_model_code": None,
+                        "est_resale_price": 0,
+                        "est_profit": 0,
+                        "margin_pct": 0,
+                        "target_buy_price": 0,
+                        "risk_note": f"Detail-Filter: {bad_reason_2}",
+                        "negotiation_msg": "",
+                        "listing_draft": "",
+                        "verdict": "PASS",
+                        "status": "ignored",
+                        "deal_score": 0,
+                        "buying_options": listing.get("buying_options", ""),
+                        "condition_label": listing.get("condition_label", ""),
+                        "discovery_mode": mode,
+                        "confidence": "",
+                        "suspicious_flag": False,
+                        "item_details_loaded": True,
+                        "mpn": listing.get("mpn", ""),
+                    },
+                )
+            return {"outcome": "filtered", "gemini_used": False, "detail_used": True}
 
-    def _save_ignored(reason: str) -> None:
+    def _save_ignored(reason: str, confidence: str = "") -> None:
         if dry_run or not settings.save_passed_deals:
             return
         _insert_deal_row(
@@ -330,17 +513,40 @@ def process_listing(
                 "buying_options": listing.get("buying_options", ""),
                 "condition_label": listing.get("condition_label", ""),
                 "discovery_mode": mode,
+                "confidence": confidence,
+                "suspicious_flag": False,
+                "item_details_loaded": bool(listing.get("item_details_loaded")),
+                "mpn": listing.get("mpn", ""),
             },
         )
+
+    # 4. KI-Bewertung (mit sauberem Rate-Limit-Abstand)
+    if mode == "reference" and primary_ref:
+        brands = {(r.get("brand") or "").lower() for r in hint_refs}
+        same_brand = [r for r in refs if (r.get("brand") or "").lower() in brands]
+        eval_data = evaluate_reference_listing(gemini_client, listing, same_brand or hint_refs)
+    else:
+        eval_data = evaluate_discovery_listing(gemini_client, listing, refs)
+
+    if settings.gemini_delay_sec > 0:
+        time.sleep(settings.gemini_delay_sec)
+
+    confidence = str((eval_data or {}).get("confidence") or "").lower()
 
     if not eval_data or not eval_data.get("condition_ok"):
         note = (eval_data or {}).get("risk_note", "Zustand/Passung nicht OK")
         print(f"  [NO-MATCH] {price:.0f} EUR | {note[:55]} | {title[:55]}")
-        _save_ignored(f"Ausgesiebt: {note}")
-        return {"outcome": "no_match", "gemini_used": True}
+        _save_ignored(f"Ausgesiebt: {note}", confidence=confidence)
+        return {"outcome": "no_match", "gemini_used": True, "detail_used": detail_used}
 
-    code = eval_data.get("matched_model_code")
-    ref = refs_by_code.get(code) if code else None
+    if eval_data.get("is_exact_generation") is False:
+        note = eval_data.get("risk_note", "Falsche/veraltete Generation")
+        print(f"  [NO-MATCH] {price:.0f} EUR | Generation: {note[:50]} | {title[:55]}")
+        _save_ignored(f"Falsche Generation: {note}", confidence=confidence)
+        return {"outcome": "no_match", "gemini_used": True, "detail_used": detail_used}
+
+    raw_code = eval_data.get("matched_model_code")
+    ref = refs_by_norm_code.get(normalize_code(raw_code)) if raw_code else None
 
     if ref:
         resale = float(ref["avg_resale_price"])
@@ -349,22 +555,22 @@ def process_listing(
         matched_code = ref["model_code"]
     elif mode == "discovery" and eval_data.get("is_interesting"):
         raw_resale = float(eval_data.get("est_resale_price") or 0)
-        if raw_resale < 130:
+        if raw_resale < settings.min_discovery_resale_eur:
             print(f"  [NO-MATCH] {price:.0f} EUR | Discovery-Wert zu niedrig ({raw_resale:.0f} EUR) | {title[:55]}")
-            _save_ignored(f"Discovery-Marktwert zu niedrig ({raw_resale:.0f} EUR)")
-            return {"outcome": "no_match", "gemini_used": True}
-        # Sicherheitsabschlag auf KI-Schaetzung im offenen Modus
+            _save_ignored(f"Discovery-Marktwert zu niedrig ({raw_resale:.0f} EUR)", confidence=confidence)
+            return {"outcome": "no_match", "gemini_used": True, "detail_used": detail_used}
         resale = round(raw_resale * settings.discovery_safety_haircut, 2)
         shipping = settings.default_shipping_eur
         fee_pct = settings.default_fee_pct
         matched_code = None
     else:
-        print(f"  [NO-MATCH] {price:.0f} EUR | Kein Referenz-Treffer | {title[:55]}")
-        _save_ignored("Kein eindeutiger Referenz-Treffer")
-        return {"outcome": "no_match", "gemini_used": True}
+        print(f"  [NO-MATCH] {price:.0f} EUR | Kein Referenz-Treffer ({raw_code}) | {title[:55]}")
+        _save_ignored(f"Kein eindeutiger Referenz-Treffer ({raw_code})", confidence=confidence)
+        return {"outcome": "no_match", "gemini_used": True, "detail_used": detail_used}
 
-    # 4. Harte Kennzahlen & Deal-Score
+    # 5. Harte Kennzahlen, Verdachts-Bremse & Deal-Score
     ai_target = float(eval_data.get("target_buy_price") or price)
+    risk_note = (eval_data.get("risk_note") or "").strip()
     metrics = calculate_deal_metrics(
         ask_price=price,
         target_buy_price=ai_target,
@@ -373,28 +579,24 @@ def process_listing(
         fee_pct=fee_pct,
         has_best_offer=has_best_offer,
         condition_label=listing.get("condition_label", ""),
-        risk_note=eval_data.get("risk_note", ""),
+        risk_note=risk_note,
+        confidence=confidence or "medium",
     )
 
+    if metrics["warning_prefix"]:
+        risk_note = f"{metrics['warning_prefix']} {risk_note}".strip()
+
     verdict = metrics["verdict"]
-    risk_note = eval_data.get("risk_note", "")
-
-    # Verdachts-Bremse: < 35 % vom Ref-Wert ist oft Altgeraet, Zubehoer oder Defekt
-    if verdict == "BUY" and resale > 0 and price < resale * 0.35:
-        verdict = "NEGOTIATE"
-        metrics["deal_score"] = min(metrics["deal_score"], 55)
-        risk_note = (
-            f"VERDACHT (< 35 % vom Ref-Wert) - Generation/Zubehoer/Defekt pruefen! "
-            f"{risk_note}"
-        ).strip()
-
     should_alert = verdict in ("BUY", "NEGOTIATE")
+    susp_marker = " [VERDACHT]" if metrics["suspicious_flag"] else ""
+    det_marker = "D" if detail_used else "T"
 
-    print(
-        f"  [{verdict}] Score {metrics['deal_score']}/100 | "
+    summary_line = (
+        f"[{verdict}{susp_marker}] {det_marker} | Score {metrics['deal_score']}/100 | "
         f"EK {price:.0f} EUR -> VK {resale:.0f} EUR | "
         f"Gewinn {metrics['est_profit']:+.0f} EUR ({metrics['margin_pct']:.0f}%) | {title[:55]}"
     )
+    print("  " + summary_line)
 
     row = {
         "external_id": str(listing["id"]),
@@ -408,7 +610,7 @@ def process_listing(
         "est_profit": metrics["est_profit"],
         "margin_pct": metrics["margin_pct"],
         "target_buy_price": metrics["target_buy_price"],
-        "risk_note": risk_note,
+        "risk_note": risk_note[:400],
         "negotiation_msg": eval_data.get("negotiation_msg", ""),
         "listing_draft": eval_data.get("listing_draft", ""),
         "verdict": verdict,
@@ -417,73 +619,54 @@ def process_listing(
         "buying_options": listing.get("buying_options", ""),
         "condition_label": listing.get("condition_label", ""),
         "discovery_mode": mode,
+        "confidence": confidence or "medium",
+        "suspicious_flag": metrics["suspicious_flag"],
+        "item_details_loaded": bool(listing.get("item_details_loaded")),
+        "mpn": listing.get("mpn", ""),
     }
 
     if dry_run:
-        return {"outcome": verdict.lower(), "gemini_used": True, "row": row}
+        return {"outcome": verdict.lower(), "gemini_used": True, "detail_used": detail_used, "highlight": summary_line if should_alert else None, "row": row}
 
     if should_alert or settings.save_passed_deals:
         inserted = _insert_deal_row(sb, row)
         if should_alert:
             notify_top_deal(inserted)
 
-    return {"outcome": verdict.lower(), "gemini_used": True}
+    return {
+        "outcome": verdict.lower(),
+        "gemini_used": True,
+        "detail_used": detail_used,
+        "highlight": summary_line if should_alert else None,
+    }
 
 
 def run_demo() -> None:
-    print("=== DEMO-MODUS (Elektro-Reselling Agent V3) ===")
-    refs = [
-        {
-            "brand": "JUNG",
-            "model_code": "2224 WH",
-            "product_name": "JUNG KNX Wetterstation Home 2224 WH",
-            "avg_resale_price": 290.0,
-            "typical_shipping": 7.0,
-            "platform_fee_pct": 0.0,
-        }
-    ]
+    print("=== DEMO-MODUS (Elektro-Reselling Agent V4) ===")
     demos = [
-        {
-            "title": "JUNG KNX Wetterstation Home 2224 WH neu aus Bauvorhaben",
-            "description": "OVP geoeffnet, unbenutzt, Wandhalter dabei.",
-            "price": 185.0,
-            "has_best_offer": False,
-            "condition_label": "New other",
-        },
-        {
-            "title": "JUNG KNX Wetterstation Home 2224 WH gebraucht",
-            "description": "Guter Zustand, Preisvorschlag moeglich.",
-            "price": 245.0,
-            "has_best_offer": True,
-            "condition_label": "Used",
-        },
-        {
-            "title": "Siemens LOGO 8.4 defekt fuer Bastler",
-            "description": "Display bleibt dunkel.",
-            "price": 40.0,
-            "has_best_offer": False,
-            "condition_label": "For parts",
-        },
+        ("JUNG KNX Wetterstation Home 2224 WH neu aus Bauvorhaben", "OVP geoeffnet, Wandhalter dabei.", 185.0, False, "New other", "high", []),
+        ("JUNG Smart Visu Server SV-SERVER schwarz 12 V 0,5 A", "Nur altes Steckernetzteil?", 76.0, False, "Used", "medium", ["12v 0,5a"]),
+        ("JUNG Smart Visu Server SV-SERVER komplett", "Gebraucht, MPN unklar.", 76.0, False, "Used", "medium", []),
+        ("Siemens LOGO! 12/24RCE 6ED1052-1MD00-0BA6", "Gebraucht, voll funktionsfaehig.", 96.0, False, "Used", "high", []),
+        ("Siemens LOGO! 8.4 12/24RCE 6ED1052-1MD08-0BA2", "Neu OVP, aus Restposten.", 89.0, False, "New", "high", []),
+        ("Gira X1 KNX Server 2096 00 gebraucht", "Mit Preisvorschlag, Reset durchgefuehrt.", 430.0, True, "Used", "high", []),
     ]
-    for item in demos:
-        bad = hard_filter(item["title"], item["description"], item["price"])
+    for title, desc, price, best_offer, cond, conf, ref_ex in demos:
+        bad = hard_filter(title, desc, price, extra_excludes=ref_ex)
         if bad:
-            print(f"[FILTER] {item['title']} -> {bad}")
+            print(f"[FILTER] {price:.0f} EUR | {bad} | {title}")
             continue
-        m = calculate_deal_metrics(
-            ask_price=item["price"],
-            target_buy_price=item["price"] - 20,
-            resale=refs[0]["avg_resale_price"],
-            shipping=refs[0]["typical_shipping"],
-            fee_pct=refs[0]["platform_fee_pct"],
-            has_best_offer=item["has_best_offer"],
-            condition_label=item["condition_label"],
-        )
-        print(f"[DEMO] {item['title']} -> {m}")
+        resale = 490.0 if "SV-SERVER" in title else (580.0 if "Gira" in title else (145.0 if "LOGO" in title else 290.0))
+        m = calculate_deal_metrics(price, price - 15, resale, 7.0, 0.0, best_offer, cond, "", conf)
+        print(f"[DEMO] {price:.0f} EUR | {m['verdict']} (Score {m['deal_score']}, Verdacht={m['suspicious_flag']}) | {title}")
+    # Normalize-Check
+    assert normalize_code("2096 00") == normalize_code("209600")
+    assert normalize_code("AKD-0401.02") != normalize_code("AKD-0401.03")
+    print("[DEMO] Modellcode-Normalisierung OK.")
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Elektro-Reselling Agent V3 (Pro Edition)")
+    parser = argparse.ArgumentParser(description="Elektro-Reselling Agent V4 (Pro Edition)")
     parser.add_argument("--demo", action="store_true", help="Lokaler Offline-Testlauf")
     parser.add_argument("--dry-run", action="store_true", help="Live scannen ohne DB-Insert & Push")
     parser.add_argument("--no-discovery", action="store_true", help="Schatzsuche fuer diesen Lauf deaktivieren")
@@ -493,13 +676,15 @@ def main() -> None:
         run_demo()
         return
 
+    t_start = time.time()
+    started_iso = datetime.now(timezone.utc).isoformat()
+
     from google import genai
     from supabase import create_client
-    from ebay_adapter import fetch_ebay_listings
+    from ebay_adapter import EbayBrowseClient, fetch_ebay_listings
 
     sb = create_client(settings.supabase_url, settings.supabase_key)
 
-    # 1. Umlaufkapital-Deckel pruefen
     used_capital = get_working_capital_used(sb)
     if used_capital >= settings.max_working_capital_eur:
         print(
@@ -508,63 +693,105 @@ def main() -> None:
         )
         return
 
-    # 2. Aktive Referenzartikel & bekannte IDs in 2 schnellen Queries laden
     refs = sb.table("price_reference").select("*").execute().data or []
-    active_refs = [r for r in refs if r.get("active") is not False]
-    refs_by_code = {r["model_code"]: r for r in active_refs if r.get("model_code")}
+    active_refs = [r for r in refs if r.get("active") is not False and float(r.get("avg_resale_price") or 0) > 0]
+    refs_by_norm_code = {normalize_code(r["model_code"]): r for r in active_refs if r.get("model_code")}
     existing_ids = get_existing_external_ids(sb)
 
-    # 3. eBay.de scannen (Referenz + optionale Schatzsuche)
+    ebay_client = EbayBrowseClient()
     enable_disc = False if args.no_discovery else settings.enable_discovery
-    listings, fetch_stats = fetch_ebay_listings(active_refs, enable_discovery=enable_disc)
+    listings, fetch_stats = fetch_ebay_listings(active_refs, enable_discovery=enable_disc, client=ebay_client)
     new_listings = [item for item in listings if str(item["id"]) not in existing_ids]
 
     print(
-        f"[Worker V3] Aktiv: {len(active_refs)} Refs | "
-        f"Queries: {fetch_stats['ref_queries']} Ref + {fetch_stats['discovery_queries']} Discovery | "
+        f"[Worker V4] Aktiv: {len(active_refs)} Refs | "
+        f"Queries: {fetch_stats['ref_queries']} Ref + {fetch_stats['discovery_queries']} Discovery "
+        f"({fetch_stats['deduped_queries']} dedupliziert) | "
         f"Gefunden: {len(listings)} gesamt, {len(new_listings)} NEU | "
         f"Kapital: {used_capital:.0f}/{settings.max_working_capital_eur:.0f} EUR | "
-        f"Modell: {settings.gemini_model}"
+        f"Modell: {settings.gemini_model} (Delay {settings.gemini_delay_sec}s, Limit {settings.max_gemini_calls_per_run})"
     )
 
-    if not new_listings:
-        print("[Worker V3] Keine neuen Inserate seit dem letzten Lauf.")
-        return
-
-    gemini_client = genai.Client(api_key=settings.gemini_api_key)
-    counters = {"buy": 0, "negotiate": 0, "pass": 0, "filtered": 0, "price_skip": 0, "no_match": 0, "errors": 0}
+    counters = {
+        "buy": 0, "negotiate": 0, "pass": 0,
+        "filtered": 0, "price_skip": 0, "no_match": 0, "errors": fetch_stats["errors"],
+    }
     gemini_calls = 0
+    detail_calls = 0
+    rate_limited = False
+    highlights: List[str] = []
+    status_label = "ok"
 
-    for item in new_listings:
-        if gemini_calls >= settings.max_gemini_calls_per_run:
-            print(
-                f"[Worker V3] Gemini-Tages/Lauf-Limit ({settings.max_gemini_calls_per_run}) erreicht - "
-                f"Rest folgt im naechsten Lauf."
-            )
-            break
-        try:
-            res = process_listing(
-                sb=sb,
-                gemini_client=gemini_client,
-                listing=item,
-                refs=active_refs,
-                refs_by_code=refs_by_code,
-                dry_run=args.dry_run,
-            )
-            if res.get("gemini_used"):
-                gemini_calls += 1
-            out = res.get("outcome", "pass")
-            counters[out] = counters.get(out, 0) + 1
-        except Exception as exc:
-            counters["errors"] += 1
-            print(f"  [Fehler] Inserat {item.get('id')}: {exc}")
+    if new_listings:
+        gemini_client = genai.Client(api_key=settings.gemini_api_key)
+        for item in new_listings:
+            if gemini_calls >= settings.max_gemini_calls_per_run:
+                print(
+                    f"[Worker V4] Gemini-Lauf-Limit ({settings.max_gemini_calls_per_run}) erreicht - "
+                    f"Rest folgt im naechsten Lauf."
+                )
+                break
+            try:
+                res = process_listing(
+                    sb=sb,
+                    ebay_client=ebay_client,
+                    gemini_client=gemini_client,
+                    listing=item,
+                    refs=active_refs,
+                    refs_by_norm_code=refs_by_norm_code,
+                    detail_budget_left=max(0, settings.item_detail_max_calls_per_run - detail_calls),
+                    dry_run=args.dry_run,
+                )
+                if res.get("gemini_used"):
+                    gemini_calls += 1
+                if res.get("detail_used"):
+                    detail_calls += 1
+                if res.get("highlight"):
+                    highlights.append(res["highlight"])
+                out = res.get("outcome", "pass")
+                counters[out] = counters.get(out, 0) + 1
+            except GeminiRateLimitError as exc:
+                rate_limited = True
+                status_label = "rate_limited"
+                print(f"  [STOP 429] {exc} - Lauf wird sauber beendet (naechster Lauf setzt fort).")
+                break
+            except Exception as exc:
+                counters["errors"] += 1
+                print(f"  [Fehler] Inserat {item.get('id')}: {exc}")
+    else:
+        print("[Worker V4] Keine neuen Inserate seit dem letzten Lauf.")
 
+    duration_sec = round(time.time() - t_start, 2)
     print(
-        f"[Worker V3 Fertig] Gemini-Calls: {gemini_calls} | "
-        f"BUY: {counters['buy']} | NEGOTIATE: {counters['negotiate']} | PASS: {counters['pass']} | "
-        f"Price-Skip: {counters['price_skip']} | Filter: {counters['filtered']} | "
-        f"No-Match: {counters['no_match']} | Fehler: {counters['errors']}"
+        f"[Worker V4 Fertig] Dauer: {duration_sec:.1f}s | Details: {detail_calls} | "
+        f"Gemini-Calls: {gemini_calls} | BUY: {counters['buy']} | NEGOTIATE: {counters['negotiate']} | "
+        f"PASS: {counters['pass']} | Price-Skip: {counters['price_skip']} | "
+        f"Filter: {counters['filtered']} | No-Match: {counters['no_match']} | Fehler: {counters['errors']}"
     )
+
+    telemetry = {
+        "started_at": started_iso,
+        "duration_sec": duration_sec,
+        "refs_active": len(active_refs),
+        "queries_run": fetch_stats["ref_queries"] + fetch_stats["discovery_queries"],
+        "listings_total": len(listings),
+        "listings_new": len(new_listings),
+        "detail_calls": detail_calls,
+        "gemini_calls": gemini_calls,
+        "buy_count": counters["buy"],
+        "negotiate_count": counters["negotiate"],
+        "pass_count": counters["pass"],
+        "price_skip_count": counters["price_skip"],
+        "filter_count": counters["filtered"],
+        "no_match_count": counters["no_match"],
+        "error_count": counters["errors"],
+        "rate_limited": rate_limited,
+        "status": "dry_run" if args.dry_run else status_label,
+    }
+
+    if not args.dry_run:
+        _record_agent_run(sb, telemetry)
+    _write_github_summary(telemetry, highlights)
 
 
 if __name__ == "__main__":

@@ -55,7 +55,7 @@ def build_sunday_report() -> tuple[str, str]:
 
     recent_deals = (
         sb.table("deals")
-        .select("verdict,status")
+        .select("title,verdict,status,deal_score,est_profit,suspicious_flag")
         .gte("created_at", week_ago_iso)
         .execute()
         .data
@@ -63,11 +63,46 @@ def build_sunday_report() -> tuple[str, str]:
     )
     buy_cnt = sum(1 for d in recent_deals if d.get("verdict") == "BUY")
     neg_cnt = sum(1 for d in recent_deals if d.get("verdict") == "NEGOTIATE")
-    ref_cnt = len(sb.table("price_reference").select("id").execute().data or [])
+    susp_cnt = sum(1 for d in recent_deals if d.get("suspicious_flag"))
+
+    top_open = sorted(
+        [
+            d for d in recent_deals
+            if d.get("verdict") in ("BUY", "NEGOTIATE") and d.get("status") not in ("ignored", "bought")
+        ],
+        key=lambda x: (int(x.get("deal_score") or 0), float(x.get("est_profit") or 0)),
+        reverse=True,
+    )[:3]
+
+    refs = sb.table("price_reference").select("active,avg_resale_price").execute().data or []
+    active_ref_cnt = sum(1 for r in refs if r.get("active") is not False and float(r.get("avg_resale_price") or 0) > 0)
+    paused_ref_cnt = len(refs) - active_ref_cnt
+
+    # Lauf-Telemetrie aus agent_runs (falls vorhanden)
+    run_line = ""
+    try:
+        runs = (
+            sb.table("agent_runs")
+            .select("duration_sec,gemini_calls,rate_limited,error_count")
+            .gte("started_at", week_ago_iso)
+            .execute()
+            .data
+            or []
+        )
+        if runs:
+            avg_s = sum(float(x.get("duration_sec") or 0) for x in runs) / len(runs)
+            rl_cnt = sum(1 for x in runs if x.get("rate_limited"))
+            billed_est = sum(max(1, int((float(x.get("duration_sec") or 0) + 59) // 60) + 1) for x in runs)
+            run_line = (
+                f"  Laeufe (7 T.):     {len(runs)} | Schnitt {avg_s:.0f}s | "
+                f"429-Stops: {rl_cnt} | ca. {billed_est} GitHub-Min./Woche"
+            )
+    except Exception:
+        pass
 
     lines = [
-        f"SONNTAGS-CHECK RESELLING ({today.strftime('%d.%m.%Y')})",
-        "=" * 46,
+        f"SONNTAGS-CHECK RESELLING V4 ({today.strftime('%d.%m.%Y')})",
+        "=" * 48,
         f"Diese Woche ({len(sold_week)} Verkaeufe):",
         f"  Reingewinn:        {week_profit:,.2f} EUR",
         f"  Steuer-Puffer 35%: {week_tax:,.2f} EUR -> aufs Steuer-Konto",
@@ -84,9 +119,20 @@ def build_sunday_report() -> tuple[str, str]:
         f"  Freies Einkaufsb.: {capital_free:,.2f} EUR",
         "",
         "Agent-Ausbeute (letzte 7 Tage):",
-        f"  Referenzliste:     {ref_cnt} Artikel aktiv",
-        f"  Bewertete Deals:   {len(recent_deals)} gesamt | {buy_cnt}x KAUFEN | {neg_cnt}x VERHANDELN",
+        f"  Referenzliste:     {active_ref_cnt} aktiv ({paused_ref_cnt} pausiert)",
+        f"  Deals (7 T.):      {len(recent_deals)} gesamt | {buy_cnt}x KAUFEN | {neg_cnt}x VERHANDELN | {susp_cnt}x Verdacht",
     ]
+    if run_line:
+        lines.append(run_line)
+
+    if top_open:
+        lines.append("")
+        lines.append("Top offene Deals:")
+        for d in top_open:
+            lines.append(
+                f"  - [{d.get('verdict')} {d.get('deal_score', 0)}/100] "
+                f"{float(d.get('est_profit') or 0):+.0f} EUR | {str(d.get('title', ''))[:50]}"
+            )
 
     if slow_movers:
         lines.append("")
@@ -104,7 +150,7 @@ def build_sunday_report() -> tuple[str, str]:
 
     plain = "\n".join(lines)
     subject = (
-        f"Reselling Sonntags-Check: +{month_profit:.0f} EUR Monat | "
+        f"Reselling V4 Sonntags-Check: +{month_profit:.0f} EUR Monat | "
         f"{buy_cnt} BUY / {neg_cnt} NEG | {len(slow_movers)} Ladenhueter"
     )
     return subject, plain
