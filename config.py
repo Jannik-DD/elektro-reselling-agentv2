@@ -125,7 +125,7 @@ class Settings:
     ebay_include_ending_auctions: bool = _env_bool("EBAY_INCLUDE_ENDING_AUCTIONS", True)
     auction_max_hours_left: float = _env_float("AUCTION_MAX_HOURS_LEFT", 6.0)
     ebay_min_price_eur: float = _env_float("EBAY_MIN_PRICE_EUR", 25.0)
-    ebay_max_price_ratio: float = _env_float("EBAY_MAX_PRICE_RATIO", 1.05)
+    ebay_min_price_ratio: float = _env_float("EBAY_MIN_PRICE_RATIO", 0.25)
     ebay_item_location: str = _env_str("EBAY_ITEM_LOCATION", "DE")
     ebay_search_max_workers: int = _env_int("EBAY_SEARCH_MAX_WORKERS", 3)
     ebay_query_delay_sec: float = _env_float("EBAY_QUERY_DELAY_SEC", 0.05)
