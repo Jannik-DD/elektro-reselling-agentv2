@@ -703,6 +703,48 @@ def main() -> None:
     listings, fetch_stats = fetch_ebay_listings(active_refs, enable_discovery=enable_disc, client=ebay_client)
     new_listings = [item for item in listings if str(item["id"]) not in existing_ids]
 
+        def _priority_key(item: Dict) -> Tuple[int, float]:
+        price = float(item.get("price") or 0.0)
+        if item.get("discovery_mode", "reference") == "reference":
+            codes = item.get("hint_ref_codes") or (
+                [item["hint_ref_code"]] if item.get("hint_ref_code") else []
+            )
+            h_refs = [
+                refs_by_norm_code[normalize_code(c)]
+                for c in codes
+                if normalize_code(c) in refs_by_norm_code
+            ]
+            if h_refs:
+                min_ratio = (
+                    settings.best_offer_min_ratio
+                    if item.get("has_best_offer")
+                    else settings.negotiate_min_ratio
+                )
+                best_profit = None
+                has_suspicious = False
+                for r in h_refs:
+                    resale = float(r["avg_resale_price"])
+                    ship = float(r.get("typical_shipping") or settings.default_shipping_eur)
+                    fee = float(r.get("platform_fee_pct") or settings.default_fee_pct)
+                    h_max = compute_hard_max_buy(resale, ship, fee)
+                    max_ask = (h_max / min_ratio) if min_ratio > 0 else h_max
+                    if price <= max_ask * 1.03:
+                        if price >= resale * settings.suspicious_price_ratio:
+                            prof = resale - price - ship - resale * (fee / 100.0)
+                            if best_profit is None or prof > best_profit:
+                                best_profit = prof
+                        else:
+                            has_suspicious = True
+                if best_profit is not None:
+                    return (0, -best_profit)  # 1. Realistische Deals mit hoechstem Gewinn zuerst
+                if has_suspicious:
+                    return (1, -price)        # 2. Verdaechtig billige (< 35 %) danach
+                return (3, price)             # 3. Zu teure Artikel (PRICE-SKIP) ganz ans Ende
+        return (2, -price)                    # Discovery: hoeherwertige Artikel zuerst
+
+    new_listings.sort(key=_priority_key)
+
+
     print(
         f"[Worker V4] Aktiv: {len(active_refs)} Refs | "
         f"Queries: {fetch_stats['ref_queries']} Ref + {fetch_stats['discovery_queries']} Discovery "
