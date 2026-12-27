@@ -95,7 +95,7 @@ class Settings:
     gemini_api_key: str = _env_str("GEMINI_API_KEY", "")
     gemini_model: str = _env_str("GEMINI_MODEL", "gemini-3.5-flash-lite")
     max_gemini_calls_per_run: int = _env_int("MAX_GEMINI_CALLS_PER_RUN", 25)
-    gemini_delay_sec: float = _env_float("GEMINI_DELAY_SEC", 0.4)
+    gemini_delay_sec: float = _env_float("GEMINI_DELAY_SEC", 4.5)
 
     # --- Offizielle eBay Developer API (Browse API) ---
     ebay_client_id: str = _env_str("EBAY_CLIENT_ID", "")
