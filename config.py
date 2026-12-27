@@ -11,7 +11,7 @@ class Settings:
 
     # KI-Bewertung (Gemini API)
     gemini_api_key: str = os.getenv("GEMINI_API_KEY", "")
-    gemini_model: str = os.getenv("GEMINI_MODEL", "gemini-2.5-flash")
+    gemini_model: str = os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite")
 
     # Offizielle eBay Developer API (Browse API)
     ebay_client_id: str = os.getenv("EBAY_CLIENT_ID", "")
