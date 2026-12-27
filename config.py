@@ -44,7 +44,7 @@ def _env_list(name: str, default: List[str]) -> List[str]:
     return [part.strip() for part in raw.split(",") if part.strip()]
 
 
-# Nur echte Ausschlussbegriffe (ACHTUNG: 0BA1/0BA2 NICHT global sperren -> LOGO! 8.3/8.4!)
+# Globale Sperrwoerter (Titel UND Beschreibung; ACHTUNG: 0BA1/0BA2 NICHT sperren -> LOGO! 8.3/8.4!)
 DEFAULT_BAD_WORDS = [
     "defekt",
     "bastler",
@@ -86,6 +86,44 @@ DEFAULT_BAD_WORDS = [
     "0ba7",
 ]
 
+# Eindeutige Zubehoer-Begriffe (nur im TITEL geprueft, damit echte Geraete mit Zubehoer-Liste
+# in der Beschreibung nicht versehentlich rausfliegen!)
+DEFAULT_TITLE_ACCESSORY_WORDS = [
+    "displayschutz",
+    "hybridglas",
+    "schutzfolie",
+    "panzerglas",
+    "akku für",
+    "akku fuer",
+    "ersatzakku",
+    "drittanbieter",
+    "kaltgerätestecker",
+    "kaltgeraetestecker",
+    "wippenset",
+    "beschreibungsfeld",
+    "wandmontageplatte",
+    "montagezubehör",
+    "montagezubehoer",
+    "glasrahmen",
+    "schalterrahmen",
+    "ersatzdeckel",
+    "schutzdeckel",
+    "schutzkappe",
+    "tragetasche leer",
+    "leerkoffer",
+]
+
+# Zubehoer-Woerter im TITEL, die bei echten Bundles ("Benning IT 130 inkl. Messleitung")
+# NICHT anschlagen sollen -> werden nur blockiert, wenn nicht direkt nach "inkl./mit/+/&"
+DEFAULT_STANDALONE_ACCESSORY_WORDS = [
+    "prüfspitze",
+    "pruefspitze",
+    "messspitze",
+    "messleitung",
+    "netzkabel",
+    "tasterwippe",
+]
+
 DEFAULT_DISCOVERY_QUERIES = [
     "KNX Restposten",
     "KNX Konvolut",
@@ -109,7 +147,7 @@ class Settings:
     # --- KI-Bewertung (Gemini API) ---
     gemini_api_key: str = _env_str("GEMINI_API_KEY", "")
     gemini_model: str = _env_str("GEMINI_MODEL", "gemini-3.5-flash-lite")
-    # Free-Tier von gemini-3.5-flash-lite: 15 RPM -> 4.5s Pause = ~13 RPM ohne 429!
+    # Free-Tier von gemini-3.5-flash-lite: 15 RPM -> 4.5s Abstand = ~11-13 RPM ohne 429!
     gemini_delay_sec: float = _env_float("GEMINI_DELAY_SEC", 4.5)
     max_gemini_calls_per_run: int = _env_int("MAX_GEMINI_CALLS_PER_RUN", 8)
     gemini_max_retry_wait_sec: float = _env_float("GEMINI_MAX_RETRY_WAIT_SEC", 65.0)
@@ -125,12 +163,14 @@ class Settings:
     ebay_include_ending_auctions: bool = _env_bool("EBAY_INCLUDE_ENDING_AUCTIONS", True)
     auction_max_hours_left: float = _env_float("AUCTION_MAX_HOURS_LEFT", 6.0)
     ebay_min_price_eur: float = _env_float("EBAY_MIN_PRICE_EUR", 25.0)
+    # NEU V4.1: Dynamischer Mindestpreis = 25 % vom Ref-VK (blockiert 26-EUR-Zubehoer fuer 650-EUR-Tester!)
     ebay_min_price_ratio: float = _env_float("EBAY_MIN_PRICE_RATIO", 0.25)
+    ebay_max_price_ratio: float = _env_float("EBAY_MAX_PRICE_RATIO", 1.05)
     ebay_item_location: str = _env_str("EBAY_ITEM_LOCATION", "DE")
-    ebay_search_max_workers: int = _env_int("EBAY_SEARCH_MAX_WORKERS", 3)
+    ebay_search_max_workers: int = _env_int("EBAY_SEARCH_MAX_WORKERS", 4)
     ebay_query_delay_sec: float = _env_float("EBAY_QUERY_DELAY_SEC", 0.05)
 
-    # --- V4: Detail-Abruf (Beschreibung + Artikelmerkmale/MPN vor Gemini!) ---
+    # --- Detail-Abruf (Beschreibung + Artikelmerkmale/MPN vor Gemini) ---
     fetch_item_details: bool = _env_bool("FETCH_ITEM_DETAILS", True)
     item_detail_max_calls_per_run: int = _env_int("ITEM_DETAIL_MAX_CALLS_PER_RUN", 14)
     item_detail_desc_max_chars: int = _env_int("ITEM_DETAIL_DESC_MAX_CHARS", 1200)
@@ -180,7 +220,7 @@ class Settings:
     slow_mover_days: int = _env_int("SLOW_MOVER_DAYS", 60)
     save_passed_deals: bool = _env_bool("SAVE_PASSED_DEALS", True)
 
-    # --- Bad Words ---
+    # --- Filter-Listen ---
     bad_words: List[str] = field(
         default_factory=lambda: sorted(
             set(
@@ -188,6 +228,17 @@ class Settings:
                 + [w.lower() for w in _env_list("EXTRA_BAD_WORDS", [])]
             )
         )
+    )
+    title_accessory_words: List[str] = field(
+        default_factory=lambda: sorted(
+            set(
+                DEFAULT_TITLE_ACCESSORY_WORDS
+                + [w.lower() for w in _env_list("EXTRA_TITLE_BAD_WORDS", [])]
+            )
+        )
+    )
+    standalone_accessory_words: List[str] = field(
+        default_factory=lambda: list(DEFAULT_STANDALONE_ACCESSORY_WORDS)
     )
 
     def parse_quiet_hours(self) -> Tuple[int, int] | None:
