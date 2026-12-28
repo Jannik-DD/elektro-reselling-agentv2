@@ -274,6 +274,15 @@ DEFAULT_DISCOVERY_QUERIES = [
     "Dyson V15 Detect",
 ]
 
+# V5.2: Kuratierte starke :free-Modelle fuer OpenRouter-Fallback (statt Zufalls-Mini-Modellen)
+DEFAULT_OPENROUTER_MODELS = [
+    "google/gemma-4-31b-it:free",
+    "nvidia/nemotron-3.5-super-vl:free",
+    "nvidia/nemotron-3.5-lightning:free",
+    "google/gemma-4-26b-a4b-it:free",
+    "openrouter/free",
+]
+
 
 @dataclass
 class Settings:
@@ -281,12 +290,33 @@ class Settings:
     supabase_url: str = _env_str("SUPABASE_URL", "").rstrip("/")
     supabase_key: str = _env_str("SUPABASE_SERVICE_ROLE_KEY", "")
 
-    # --- KI-Bewertung (Gemini API) ---
+    # --- KI-Router & Batch-Bewertung (V5.2: Gemini primaer + OpenRouter-Fallback) ---
+    ai_provider: str = _env_str("AI_PROVIDER", "auto").lower()  # "auto" | "gemini" | "openrouter"
+    ai_batch_size: int = max(1, min(12, _env_int("AI_BATCH_SIZE", 8)))
+    # Kompatibel mit alter Variable MAX_GEMINI_CALLS_PER_RUN; 10 Calls x 8 Inserate = bis zu 80 Inserate/Lauf!
+    max_ai_calls_per_run: int = _env_int(
+        "MAX_AI_CALLS_PER_RUN",
+        _env_int("MAX_GEMINI_CALLS_PER_RUN", 10),
+    )
+    max_gemini_calls_per_run: int = _env_int("MAX_GEMINI_CALLS_PER_RUN", 10)
+    batch_desc_max_chars: int = _env_int("BATCH_DESC_MAX_CHARS", 650)
+
+    # --- Gemini API (Primaer) ---
     gemini_api_key: str = _env_str("GEMINI_API_KEY", "")
     gemini_model: str = _env_str("GEMINI_MODEL", "gemini-3.5-flash-lite")
     gemini_delay_sec: float = _env_float("GEMINI_DELAY_SEC", 4.5)
-    max_gemini_calls_per_run: int = _env_int("MAX_GEMINI_CALLS_PER_RUN", 8)
     gemini_max_retry_wait_sec: float = _env_float("GEMINI_MAX_RETRY_WAIT_SEC", 65.0)
+
+    # --- OpenRouter API (Automatischer 0-EUR-Fallback) ---
+    openrouter_api_key: str = _env_str("OPENROUTER_API_KEY", "")
+    openrouter_models: List[str] = field(
+        default_factory=lambda: _env_list("OPENROUTER_MODELS", DEFAULT_OPENROUTER_MODELS)
+    )
+    # Sicherheits-Schloss: verweigert bezahlte Modelle, solange true!
+    openrouter_free_only: bool = _env_bool("OPENROUTER_FREE_ONLY", True)
+    openrouter_delay_sec: float = _env_float("OPENROUTER_DELAY_SEC", 3.2)
+    openrouter_timeout_sec: int = _env_int("OPENROUTER_TIMEOUT_SEC", 50)
+
     # V5 STRENG: Nur hohe KI-Sicherheit darf BUY ausloesen (kein "low" und kein "medium"!)
     allow_low_confidence_buy: bool = _env_bool("ALLOW_LOW_CONFIDENCE_BUY", False)
     allow_medium_confidence_buy: bool = _env_bool("ALLOW_MEDIUM_CONFIDENCE_BUY", False)
@@ -309,11 +339,12 @@ class Settings:
     ebay_query_delay_sec: float = _env_float("EBAY_QUERY_DELAY_SEC", 0.05)
     exclude_for_parts_condition: bool = _env_bool("EXCLUDE_FOR_PARTS_CONDITION", True)
 
-    # --- Detail-Abruf (Beschreibung + Artikelmerkmale/MPN vor Gemini) ---
+    # --- Detail-Abruf (Beschreibung + Artikelmerkmale/MPN parallel vor KI) ---
     fetch_item_details: bool = _env_bool("FETCH_ITEM_DETAILS", True)
     require_item_details_for_buy: bool = _env_bool("REQUIRE_ITEM_DETAILS_FOR_BUY", True)
-    item_detail_max_calls_per_run: int = _env_int("ITEM_DETAIL_MAX_CALLS_PER_RUN", 14)
-    item_detail_desc_max_chars: int = _env_int("ITEM_DETAIL_DESC_MAX_CHARS", 1400)
+    item_detail_max_calls_per_run: int = _env_int("ITEM_DETAIL_MAX_CALLS_PER_RUN", 40)
+    item_detail_max_workers: int = _env_int("ITEM_DETAIL_MAX_WORKERS", 4)
+    item_detail_desc_max_chars: int = _env_int("ITEM_DETAIL_DESC_MAX_CHARS", 1200)
 
     # --- Schatzsuche / Discovery-Modus (V5: deutlich konservativer!) ---
     enable_discovery: bool = _env_bool("ENABLE_DISCOVERY", True)
@@ -371,6 +402,8 @@ class Settings:
     max_working_capital_eur: float = _env_float("MAX_WORKING_CAPITAL_EUR", 1500.0)
     slow_mover_days: int = _env_int("SLOW_MOVER_DAYS", 45)
     save_passed_deals: bool = _env_bool("SAVE_PASSED_DEALS", True)
+    # V5.2: Offensichtliche Titel-Filter-Treffer (defekt, Ladecase, Folie...) einmalig als ignored speichern -> killt Backlog!
+    save_filtered_titles: bool = _env_bool("SAVE_FILTERED_TITLES", True)
 
     # --- Filter-Listen ---
     bad_words: List[str] = field(

@@ -102,7 +102,7 @@ def build_sunday_report() -> tuple[str, str]:
         pass
 
     lines = [
-        f"SONNTAGS-CHECK RESELLING V5.1 ({today.strftime('%d.%m.%Y')})",
+        f"SONNTAGS-CHECK RESELLING V5.2 ({today.strftime('%d.%m.%Y')})",
         "=" * 48,
         f"Diese Woche ({len(sold_week)} Verkaeufe):",
         f"  Reingewinn:        {week_profit:,.2f} EUR",
@@ -151,7 +151,7 @@ def build_sunday_report() -> tuple[str, str]:
 
     plain = "\n".join(lines)
     subject = (
-        f"Reselling V5.1 Sonntags-Check: +{month_profit:.0f} EUR Monat | "
+        f"Reselling V5.2 Sonntags-Check: +{month_profit:.0f} EUR Monat | "
         f"{buy_cnt} BUY / {neg_cnt} NEG | {len(slow_movers)} Ladenhueter"
     )
     return subject, plain

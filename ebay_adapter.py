@@ -470,3 +470,33 @@ def fetch_ebay_listings(
     # Referenz-Treffer vor Discovery-Treffern (hoeherwertige zuerst; exakte Gewinn-Prio in agent_worker.py)
     all_items.sort(key=lambda x: (0 if x.get("discovery_mode") == "reference" else 1, -float(x.get("price") or 0)))
     return all_items, stats
+def fetch_item_details_batch(
+    client: Optional[EbayBrowseClient],
+    listings: List[Dict],
+    max_workers: int = 4,
+) -> Tuple[List[Dict], int]:
+    """Laedt eBay-Artikeldetails (Beschreibung + MPN) fuer einen Batch parallel nach."""
+    if not client or not listings or not settings.fetch_item_details:
+        return listings, 0
+
+    workers = max(1, min(6, max_workers))
+    results: List[Optional[Dict]] = [None] * len(listings)
+    loaded_count = 0
+
+    def _load_one(idx: int, item: Dict) -> Tuple[int, Dict]:
+        try:
+            enriched = client.get_item_details(item)
+            return idx, enriched
+        except Exception as exc:
+            print(f"  [Detail-Hinweis] {item.get('id')}: {exc}")
+            return idx, item
+
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        futs = [pool.submit(_load_one, i, it) for i, it in enumerate(listings)]
+        for fut in as_completed(futs):
+            idx, enriched = fut.result()
+            results[idx] = enriched
+            if enriched.get("item_details_loaded"):
+                loaded_count += 1
+
+    return [r if r is not None else listings[i] for i, r in enumerate(results)], loaded_count
