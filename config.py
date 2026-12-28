@@ -44,15 +44,55 @@ def _env_list(name: str, default: List[str]) -> List[str]:
     return [part.strip() for part in raw.split(",") if part.strip()]
 
 
-# Globale Sperrwoerter (Titel UND Beschreibung; ACHTUNG: 0BA1/0BA2 NICHT sperren -> LOGO! 8.3/8.4!)
+# Globale Sperrwoerter (Titel + Beschreibung).
+# V5: Mit Negationsschutz in agent_worker.py ("nicht defekt", "ohne Kratzer", "iCloud-Sperre entfernt")!
 DEFAULT_BAD_WORDS = [
+    # Defekt / Beschaedigung
     "defekt",
+    "teildefekt",
     "bastler",
-    "suche",
     "kaputt",
     "wasserschaden",
+    "brandschaden",
+    "sturzschaden",
     "ersatzteil",
     "ungetestet",
+    "displaybruch",
+    "displayriss",
+    "glasbruch",
+    "pixelfehler",
+    "einbrennen",
+    "burn-in",
+    "bootloop",
+    "fehlercode",
+    "stick drift",
+    "joy-con drift",
+    "akku defekt",
+    "akku schwach",
+    # Sperren / Kontobindung / Fake-Risiko (Mainstream-Elektronik!)
+    "icloud",
+    "aktivierungssperre",
+    "frp",
+    "blacklisted",
+    "gesperrt",
+    "passwort vergessen",
+    "pin vergessen",
+    "wo ist aktiv",
+    "find my aktiv",
+    "replik",
+    "replica",
+    "nachbau",
+    "clone",
+    "klon",
+    "1:1",
+    "wie original",
+    "kein original",
+    "nicht original",
+    "ohne seriennummer",
+    "demogerät",
+    "demogeraet",
+    # Suche / Leer / Nur Papier
+    "suche",
     "gesucht",
     "kaufgesuch",
     "leerpaket",
@@ -60,24 +100,28 @@ DEFAULT_BAD_WORDS = [
     "nur karton",
     "nur ovp",
     "leere ovp",
-    "bedienungsanleitung",
-    "handbuch",
-    "schaltplan",
-    "blende einzeln",
-    "nur rahmen",
-    "abdeckrahmen",
-    "klemme einzeln",
-    "ersatzklemme",
-    "netzteil einzeln",
-    "nur netzteil",
-    "ersatznetzteil",
+    "nur bedienungsanleitung",
+    "nur handbuch",
+    "nur schaltplan",
+    "nur case",
+    "nur ladecase",
+    "ladecase einzeln",
+    "ersatzcase",
+    "nur links",
+    "nur rechts",
+    "einzelner kopfhörer",
+    "einzelner kopfhoerer",
+    "nur fernbedienung",
+    "nur controller",
+    "controller einzeln",
+    "nur dock",
+    "nur tasche",
+    "nur koffer",
     "ohne geraet",
     "ohne gerät",
     "dummy",
     "attrappe",
-    "brandschaden",
-    "fehlercode",
-    "teildefekt",
+    # Legacy KNX/LOGO-Altgenerationen (falls Spezialisten-Artikel wieder aktiviert werden)
     "0ba0",
     "0ba3",
     "0ba4",
@@ -86,55 +130,148 @@ DEFAULT_BAD_WORDS = [
     "0ba7",
 ]
 
-# Eindeutige Zubehoer-Begriffe (nur im TITEL geprueft, damit echte Geraete mit Zubehoer-Liste
-# in der Beschreibung nicht versehentlich rausfliegen!)
+# Eindeutige Zubehoer-/Einzelteil-Begriffe (nur im TITEL geprueft -> schuetzt komplette Sets!)
 DEFAULT_TITLE_ACCESSORY_WORDS = [
+    # Folien, Hüllen, Kleinteile
     "displayschutz",
     "hybridglas",
     "schutzfolie",
     "panzerglas",
+    "hülle",
+    "huelle",
+    "schutzhülle",
+    "schutzhuelle",
+    "silikonhülle",
+    "silikonhuelle",
+    "schutzcase",
+    "tragetasche leer",
+    "leerkoffer",
+    "transporttasche",
+    "aufkleber",
+    "decal",
+    "skin für",
+    "skin fuer",
+    # Einzelteile Audio / Watch / Konsolen / Haushalt / Drohnen
+    "nur case",
+    "nur ladecase",
+    "ladecase einzeln",
+    "ersatzcase",
+    "nur links",
+    "nur rechts",
+    "einzelner kopfhörer",
+    "einzelner kopfhoerer",
+    "ersatzohrpolster",
+    "ohrpolster",
+    "ersatzarmband",
+    "uhrenarmband",
+    "armband für",
+    "armband fuer",
+    "ersatzakku",
     "akku für",
     "akku fuer",
-    "ersatzakku",
+    "ersatzakkupack",
+    "ersatz-akkupack",
     "drittanbieter",
-    "kaltgerätestecker",
-    "kaltgeraetestecker",
-    "wippenset",
-    "beschreibungsfeld",
+    "ersatznetzteil",
+    "nur netzteil",
+    "netzteil einzeln",
+    "netzteil für",
+    "netzteil fuer",
+    "ladegerät einzeln",
+    "ladegeraet einzeln",
+    "nur fernbedienung",
+    "ersatzfernbedienung",
+    "nur controller",
+    "controller einzeln",
+    "ersatzcontroller",
+    "nur dock",
+    "ersatzdock",
+    "ladehalterung",
     "wandmontageplatte",
     "montagezubehör",
     "montagezubehoer",
+    "kaltgerätestecker",
+    "kaltgeraetestecker",
+    "ersatzfilter",
+    "staubbeutel",
+    "wischmop",
+    "wischpad",
+    "bodendüse",
+    "bodenduese",
+    "fugendüse",
+    "fugenduese",
+    "elektrobürste",
+    "elektrobuerste",
+    "ersatzbürste",
+    "ersatzbuerste",
+    "ersatzdüse",
+    "ersatzduese",
+    "ersatzkanne",
+    "rührbesen",
+    "ruehrbesen",
+    "knethaken",
+    "schüssel einzeln",
+    "schuessel einzeln",
+    "ersatzpropeller",
+    "nd filter",
+    "speicherkarte",
+    "nur tasche",
+    "nur koffer",
+    "flightcase",
+    "case für",
+    "case fuer",
+    "steckereinsätze",
+    "steckereinsaetze",
+    "steckereinsatz",
+    "wippenset",
+    "beschreibungsfeld",
     "glasrahmen",
     "schalterrahmen",
     "ersatzdeckel",
     "schutzdeckel",
     "schutzkappe",
-    "tragetasche leer",
-    "leerkoffer",
+    "kühlpad",
 ]
 
-# Zubehoer-Woerter im TITEL, die bei echten Bundles ("Benning IT 130 inkl. Messleitung")
-# NICHT anschlagen sollen -> werden nur blockiert, wenn nicht direkt nach "inkl./mit/+/&"
+# Bundle-faehige Zubehoer-Begriffe im TITEL:
+# Schlagen NICHT an nach "inkl. / inklusive / mit / + / & / samt / nebst"
 DEFAULT_STANDALONE_ACCESSORY_WORDS = [
+    "ladecase",
+    "ladekabel",
+    "hdmi kabel",
+    "netzkabel",
+    "fernbedienung",
+    "wandhalter",
+    "wandhalterung",
+    "dock",
+    "dockingstation",
+    "bürste",
+    "buerste",
+    "düse",
+    "duese",
     "prüfspitze",
     "pruefspitze",
     "messspitze",
     "messleitung",
-    "netzkabel",
     "tasterwippe",
+    "erdungsset",
+    "messadapter",
+    "akkupack",
+    "transportkoffer",
 ]
 
+# V5.1: 50/50 Mix aus KNX/Smart Home + gefragter Alltags-Elektronik (Discovery loest NIE direkt BUY aus!)
 DEFAULT_DISCOVERY_QUERIES = [
     "KNX Restposten",
-    "KNX Konvolut",
     "JUNG KNX",
     "MDT KNX",
     "Gira KNX",
-    "Siemens LOGO 8",
-    "Benning Tester",
-    "Fluke Messgerät",
-    "Gossen Metrawatt Profitest",
     "Loxone Miniserver",
+    "FRITZ!Box 7690",
+    "Synology DS224+",
+    "PlayStation 5 Konsole",
+    "Sonos Era 300",
+    "Dyson V15 Detect",
 ]
 
 
@@ -147,11 +284,12 @@ class Settings:
     # --- KI-Bewertung (Gemini API) ---
     gemini_api_key: str = _env_str("GEMINI_API_KEY", "")
     gemini_model: str = _env_str("GEMINI_MODEL", "gemini-3.5-flash-lite")
-    # Free-Tier von gemini-3.5-flash-lite: 15 RPM -> 4.5s Abstand = ~11-13 RPM ohne 429!
     gemini_delay_sec: float = _env_float("GEMINI_DELAY_SEC", 4.5)
     max_gemini_calls_per_run: int = _env_int("MAX_GEMINI_CALLS_PER_RUN", 8)
     gemini_max_retry_wait_sec: float = _env_float("GEMINI_MAX_RETRY_WAIT_SEC", 65.0)
+    # V5 STRENG: Nur hohe KI-Sicherheit darf BUY ausloesen (kein "low" und kein "medium"!)
     allow_low_confidence_buy: bool = _env_bool("ALLOW_LOW_CONFIDENCE_BUY", False)
+    allow_medium_confidence_buy: bool = _env_bool("ALLOW_MEDIUM_CONFIDENCE_BUY", False)
 
     # --- Offizielle eBay Developer API (Browse API) ---
     ebay_client_id: str = _env_str("EBAY_CLIENT_ID", "")
@@ -161,30 +299,33 @@ class Settings:
     ebay_limit_per_query: int = _env_int("EBAY_LIMIT_PER_QUERY", 25)
     ebay_buying_options: str = _env_str("EBAY_BUYING_OPTIONS", "FIXED_PRICE")
     ebay_include_ending_auctions: bool = _env_bool("EBAY_INCLUDE_ENDING_AUCTIONS", True)
-    auction_max_hours_left: float = _env_float("AUCTION_MAX_HOURS_LEFT", 6.0)
-    ebay_min_price_eur: float = _env_float("EBAY_MIN_PRICE_EUR", 25.0)
-    # NEU V4.1: Dynamischer Mindestpreis = 25 % vom Ref-VK (blockiert 26-EUR-Zubehoer fuer 650-EUR-Tester!)
-    ebay_min_price_ratio: float = _env_float("EBAY_MIN_PRICE_RATIO", 0.25)
-    ebay_max_price_ratio: float = _env_float("EBAY_MAX_PRICE_RATIO", 1.05)
+    auction_max_hours_left: float = _env_float("AUCTION_MAX_HOURS_LEFT", 4.0)
+    ebay_min_price_eur: float = _env_float("EBAY_MIN_PRICE_EUR", 40.0)
+    # V5 STRENG: Mindestpreis = 35 % vom Ref-VK (blockiert Zubehoer & die meisten Fakes/Defekte vorab!)
+    ebay_min_price_ratio: float = _env_float("EBAY_MIN_PRICE_RATIO", 0.35)
+    ebay_max_price_ratio: float = _env_float("EBAY_MAX_PRICE_RATIO", 1.00)
     ebay_item_location: str = _env_str("EBAY_ITEM_LOCATION", "DE")
     ebay_search_max_workers: int = _env_int("EBAY_SEARCH_MAX_WORKERS", 4)
     ebay_query_delay_sec: float = _env_float("EBAY_QUERY_DELAY_SEC", 0.05)
+    exclude_for_parts_condition: bool = _env_bool("EXCLUDE_FOR_PARTS_CONDITION", True)
 
     # --- Detail-Abruf (Beschreibung + Artikelmerkmale/MPN vor Gemini) ---
     fetch_item_details: bool = _env_bool("FETCH_ITEM_DETAILS", True)
+    require_item_details_for_buy: bool = _env_bool("REQUIRE_ITEM_DETAILS_FOR_BUY", True)
     item_detail_max_calls_per_run: int = _env_int("ITEM_DETAIL_MAX_CALLS_PER_RUN", 14)
-    item_detail_desc_max_chars: int = _env_int("ITEM_DETAIL_DESC_MAX_CHARS", 1200)
+    item_detail_desc_max_chars: int = _env_int("ITEM_DETAIL_DESC_MAX_CHARS", 1400)
 
-    # --- Schatzsuche / Discovery-Modus ---
+    # --- Schatzsuche / Discovery-Modus (V5: deutlich konservativer!) ---
     enable_discovery: bool = _env_bool("ENABLE_DISCOVERY", True)
-    discovery_limit_per_query: int = _env_int("DISCOVERY_LIMIT_PER_QUERY", 15)
-    discovery_min_price_eur: float = _env_float("DISCOVERY_MIN_PRICE_EUR", 50.0)
-    discovery_max_price_eur: float = _env_float("DISCOVERY_MAX_PRICE_EUR", 850.0)
+    allow_discovery_buy: bool = _env_bool("ALLOW_DISCOVERY_BUY", False)
+    discovery_limit_per_query: int = _env_int("DISCOVERY_LIMIT_PER_QUERY", 12)
+    discovery_min_price_eur: float = _env_float("DISCOVERY_MIN_PRICE_EUR", 80.0)
+    discovery_max_price_eur: float = _env_float("DISCOVERY_MAX_PRICE_EUR", 700.0)
     discovery_queries: List[str] = field(
         default_factory=lambda: _env_list("DISCOVERY_QUERIES", DEFAULT_DISCOVERY_QUERIES)
     )
-    discovery_safety_haircut: float = _env_float("DISCOVERY_SAFETY_HAIRCUT", 0.90)
-    min_discovery_resale_eur: float = _env_float("MIN_DISCOVERY_RESALE_EUR", 140.0)
+    discovery_safety_haircut: float = _env_float("DISCOVERY_SAFETY_HAIRCUT", 0.80)
+    min_discovery_resale_eur: float = _env_float("MIN_DISCOVERY_RESALE_EUR", 190.0)
 
     # --- Benachrichtigungen (ntfy + E-Mail) ---
     ntfy_topic: str = _env_str("NTFY_TOPIC", "")
@@ -193,7 +334,14 @@ class Settings:
     timezone: str = _env_str("TIMEZONE", "Europe/Berlin")
     quiet_hours: str = _env_str("QUIET_HOURS", "22-07")
     quiet_mode: str = _env_str("QUIET_MODE", "silent").lower()  # "silent" | "mute"
-    mega_deal_profit_eur: float = _env_float("MEGA_DEAL_PROFIT_EUR", 150.0)
+    mega_deal_profit_eur: float = _env_float("MEGA_DEAL_PROFIT_EUR", 160.0)
+
+    # V5 STRENG: Nur saubere Deals mit gutem Score pushen (Verdachts-Funde bleiben still im Dashboard!)
+    alert_on_verdicts: List[str] = field(
+        default_factory=lambda: [x.upper() for x in _env_list("ALERT_ON_VERDICTS", ["BUY", "NEGOTIATE"])]
+    )
+    min_alert_score: int = _env_int("MIN_ALERT_SCORE", 60)
+    push_suspicious_deals: bool = _env_bool("PUSH_SUSPICIOUS_DEALS", False)
 
     resend_api_key: str = _env_str("RESEND_API_KEY", "")
     email_from: str = _env_str("EMAIL_FROM", "")
@@ -207,17 +355,21 @@ class Settings:
     )
     dashboard_url: str = _env_str("DASHBOARD_URL", "")
 
-    # --- Harte Geschaeftsregeln & Verdachts-Bremse ---
-    min_profit_eur: float = _env_float("MIN_PROFIT_EUR", 60.0)
-    min_margin_pct: float = _env_float("MIN_MARGIN_PCT", 25.0)
-    negotiate_min_ratio: float = _env_float("NEGOTIATE_MIN_RATIO", 0.72)
-    best_offer_min_ratio: float = _env_float("BEST_OFFER_MIN_RATIO", 0.68)
-    suspicious_price_ratio: float = _env_float("SUSPICIOUS_PRICE_RATIO", 0.35)
+    # --- V5 STRENGE Geschaeftsregeln ---
+    min_profit_eur: float = _env_float("MIN_PROFIT_EUR", 75.0)
+    min_margin_pct: float = _env_float("MIN_MARGIN_PCT", 35.0)
+    # 8 % Sicherheitsabschlag auf ALLE Referenz-VK-Preise gegen zu optimistische Marktwerte!
+    resale_safety_factor: float = _env_float("RESALE_SAFETY_FACTOR", 0.92)
+    # Verhandeln nur noch, wenn max. ~22 % Rabatt (26 % bei Preisvorschlag) noetig sind
+    negotiate_min_ratio: float = _env_float("NEGOTIATE_MIN_RATIO", 0.78)
+    best_offer_min_ratio: float = _env_float("BEST_OFFER_MIN_RATIO", 0.74)
+    # Unter 45 % vom Sicherheits-VK -> Verdacht (Fake, Sperre, Defekt, Lockangebot)!
+    suspicious_price_ratio: float = _env_float("SUSPICIOUS_PRICE_RATIO", 0.45)
     default_shipping_eur: float = _env_float("DEFAULT_SHIPPING_EUR", 7.0)
     default_fee_pct: float = _env_float("DEFAULT_FEE_PCT", 0.0)
     tax_reserve_rate: float = _env_float("TAX_RESERVE_RATE", 0.35)
     max_working_capital_eur: float = _env_float("MAX_WORKING_CAPITAL_EUR", 1500.0)
-    slow_mover_days: int = _env_int("SLOW_MOVER_DAYS", 60)
+    slow_mover_days: int = _env_int("SLOW_MOVER_DAYS", 45)
     save_passed_deals: bool = _env_bool("SAVE_PASSED_DEALS", True)
 
     # --- Filter-Listen ---

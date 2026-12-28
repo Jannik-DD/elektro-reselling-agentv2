@@ -28,15 +28,40 @@ def normalize_code(code: Optional[str]) -> str:
     return re.sub(r"[\s_\-]+", "", str(code).strip().lower())
 
 
-def _term_matches(term: str, text_lower: str) -> bool:
-    """Prueft Mehrwort-Phrasen per Substring und Einzelwoerter/Codes per Wortgrenze."""
+_NEG_PREFIX_RE = re.compile(
+    r"(?:\bnicht\b|\bkein|\boh(?:ne)\b|\bfrei\s+von\b|\bkeinerlei\b|\bnie\b)\s*(?:[wäöüßa-z0-9\-]+\s+){0,2}$",
+    re.I,
+)
+_NEG_SUFFIX_RE = re.compile(
+    r"^\s*(?:[-–—:,]?\s*)(?:(?:sperre|lock|konto|account|aktivierung|fehler|modus|protection|passwort)\s*[-–—:,]?\s*){0,2}(?:entfernt|aufgehoben|deaktiviert|gelöscht|geloescht|zurückgesetzt|zurueckgesetzt|frei|nicht\s+vorhanden|ausgeschaltet|abgemeldet|raus|gelöst|geloest)\b",
+    re.I,
+)
+_NEGATION_SAFE_TERMS = {
+    "defekt", "teildefekt", "bastler", "kaputt", "wasserschaden", "brandschaden",
+    "sturzschaden", "pixelfehler", "einbrennen", "burn-in", "bootloop", "fehlercode",
+    "displaybruch", "displayriss", "glasbruch", "stick drift", "joy-con drift",
+    "icloud", "aktivierungssperre", "frp", "blacklisted", "gesperrt", "wo ist aktiv",
+    "find my aktiv", "ungetestet",
+}
+
+
+def _term_matches(term: str, text_lower: str, allow_negation_guard: bool = False) -> bool:
+    """Prueft Begriffe wortgrenzen-sicher und ignoriert verneinte Aussagen ('nicht defekt', 'iCloud entfernt')."""
     t = term.strip().lower()
     if not t:
         return False
     if " " in t or "," in t:
-        return t in text_lower
-    pattern = rf"(?<![a-z0-9]){re.escape(t)}(?![a-z0-9])"
-    return bool(re.search(pattern, text_lower))
+        pattern = re.escape(t)
+    else:
+        pattern = rf"(?<![a-z0-9]){re.escape(t)}(?![a-z0-9])"
+    for m in re.finditer(pattern, text_lower):
+        if allow_negation_guard and t in _NEGATION_SAFE_TERMS:
+            prefix = text_lower[max(0, m.start() - 32):m.start()]
+            suffix = text_lower[m.end():min(len(text_lower), m.end() + 36)]
+            if _NEG_PREFIX_RE.search(prefix) or _NEG_SUFFIX_RE.search(suffix):
+                continue
+        return True
+    return False
 
 
 def parse_exclude_words(raw: Optional[str]) -> List[str]:
@@ -86,7 +111,7 @@ def hard_filter(
 
     text_lower = f"{title} {desc}".lower()
     for bad in settings.bad_words:
-        if _term_matches(bad, text_lower):
+        if _term_matches(bad, text_lower, allow_negation_guard=True):
             return f"Bad-Word '{bad}'"
     for ex in (extra_excludes or []):
         if _term_matches(ex, text_lower):
@@ -121,6 +146,12 @@ def get_existing_external_ids(sb: Any) -> Set[str]:
     return existing
 
 
+def apply_resale_safety(raw_resale: float) -> float:
+    """Zieht den globalen V5-Sicherheitsabschlag (Standard 8 % -> 0.92) vom Referenz-VK ab."""
+    factor = max(0.5, min(1.0, settings.resale_safety_factor))
+    return round(float(raw_resale) * factor, 2)
+
+
 def compute_hard_max_buy(resale: float, shipping: float, fee_pct: float) -> float:
     """Maximaler Einkaufspreis fuer >= MIN_PROFIT_EUR UND >= MIN_MARGIN_PCT."""
     fees = resale * (fee_pct / 100.0)
@@ -140,6 +171,8 @@ def calculate_deal_metrics(
     condition_label: str = "",
     risk_note: str = "",
     confidence: str = "high",
+    details_loaded: bool = True,
+    discovery_mode: str = "reference",
 ) -> Dict[str, Any]:
     """Berechnet Gewinn, Marge, Ziel-Gebot, Verdachts-Bremse, Urteil und Score (0-100)."""
     fees = resale * (fee_pct / 100.0)
@@ -181,26 +214,45 @@ def calculate_deal_metrics(
     suspicious_flag = False
     warnings: List[str] = []
 
-    # V4 Verdachts-Bremse: < 35 % vom Ref-Wert = oft Altgeraet, Zubehoer oder Defekt!
+    # V5 Verdachts-Bremse: < 45 % vom Sicherheits-VK = oft Fake, Sperre, Defekt oder Lockangebot!
     if verdict == "BUY" and resale > 0 and ask_price < resale * settings.suspicious_price_ratio:
         verdict = "NEGOTIATE"
         suspicious_flag = True
-        score = min(score, 50)
+        score = min(score, 48)
         warnings.append(
-            f"VERDACHT (< {int(settings.suspicious_price_ratio * 100)} % vom Ref-Wert) - "
-            f"Generation/MPN/Zubehoer/Defekt pruefen!"
+            f"VERDACHT (< {int(settings.suspicious_price_ratio * 100)} % vom Sicherheits-VK) - "
+            f"Fake/Sperre/Defekt/Vollstaendigkeit pruefen!"
         )
 
-    # Niedrige KI-Sicherheit ebenfalls auf NEGOTIATE deckeln
-    conf_l = (confidence or "medium").lower()
+    # V5 Detail-Pflicht: Ohne geladene Artikeldetails kein BUY!
+    if verdict == "BUY" and settings.require_item_details_for_buy and not details_loaded:
+        verdict = "NEGOTIATE"
+        suspicious_flag = True
+        score = min(score, 55)
+        warnings.append("Nur Titel geprueft (keine eBay-Details) - vor Kauf manuell pruefen!")
+
+    # V5 Confidence-Pflicht: Nur 'high' darf BUY ausloesen ('medium' & 'low' werden gedeckelt!)
+    conf_l = (confidence or "low").lower()
     if verdict == "BUY" and conf_l == "low" and not settings.allow_low_confidence_buy:
         verdict = "NEGOTIATE"
         suspicious_flag = True
-        score = min(score, 52)
-        warnings.append("KI-Sicherheit NIEDRIG - Modell/Generation manuell pruefen!")
+        score = min(score, 46)
+        warnings.append("KI-Sicherheit NIEDRIG - Modellvariante/Authentizitaet pruefen!")
+    elif verdict == "BUY" and conf_l == "medium" and not settings.allow_medium_confidence_buy:
+        verdict = "NEGOTIATE"
+        score = min(score, 62)
+        warnings.append("KI-Sicherheit MITTEL - vor Direktkauf Details/Zustand kurz pruefen.")
+
+    # V5 Discovery-Sperre: Offene Schatzsuche darf kein direktes BUY ausloesen!
+    if verdict == "BUY" and discovery_mode == "discovery" and not settings.allow_discovery_buy:
+        verdict = "NEGOTIATE"
+        score = min(score, 62)
+        warnings.append("SCHATZSUCHE: Reale eBay-Verkaufspreise manuell gegenpruefen!")
 
     if conf_l == "low":
-        score -= 10
+        score -= 12
+    elif conf_l == "medium":
+        score -= 4
 
     score = max(0, min(100, score))
 
@@ -281,15 +333,18 @@ def evaluate_reference_listing(
         for r in candidate_refs
     ]
     prompt = f"""
-Du bist ein extrem kritischer technischer Ankaufs-Pruefer fuer Elektro-, KNX-, Smart-Home-, Messtechnik- und Profi-Werkzeug-Hardware (Elektromeister-Niveau).
+Du bist ein extrem strenger Ankaufs-Pruefer fuer KNX/Smart-Home/PV-Hardware UND gefragte Alltags-Elektronik (Konsolen, Audio, Netzwerk/NAS, Haushalt, Apple, Kameras/Drohnen).
+Dein oberstes Ziel: KEINE Fehlkäufe! Lieber 5 gute Deals zu viel ablehnen als 1 Reinfall kaufen.
 
-WICHTIGSTE REGEL (Schutz vor Fehlkaufen wie alten SV-SERVERN oder Einzel-Netzteilen!):
-Pruefe Titel, Zustandsbeschreibung, Artikelmerkmale (MPN/Herstellernummer) UND Beschreibungstext genau.
-Setze `condition_ok: false` oder `is_exact_generation: false`, wenn:
-- es nur Zubehoer, ein Rahmen, eine Abdeckung, ein Kabel, ein einzelnes Netzteil (z. B. "12V 0,5A"), oder eine leere OVP ist
-- es eine aeltere/veraltete Hardware-Generation ist (z. B. Siemens LOGO 0BA0-0BA7 statt 8.3/8.4, alter HomeServer 3 statt HS4, alter SV-SERVER, alter Loxone Miniserver Gen. 1 statt Gen. 2)
-- ein Defekt, Bastlerzustand, ungetestet, Sperre/fehlendes Passwort oder eine fehlende Hauptkomponente erkennbar ist.
-- Wenn die Generation/MPN im Inserat unklar ist, setze `confidence: "low"` (nicht `"high"`!).
+PRUEFE Titel, Zustandsbeschreibung, Artikelmerkmale (MPN/Speicher/Edition) UND Beschreibungstext gnadenlos.
+Setze `condition_ok: false` oder `is_exact_generation: false`, wenn AUCH NUR EINER dieser Punkte zutrifft:
+- es ist nur Zubehoer, ein Kabel, Netzteil (z. B. "12V 0,5A"), Rahmen/Abdeckung, Case/Ladecase, einzelner Kopfhoerer, Controller, Huelle, Aufsatz, Duese, Ersatzakku oder leere OVP
+- es ist ein aelteres/anderes/guenstigeres Modell (z. B. alter SV-SERVER, HomeServer 3 statt HS4, LOGO 0BA0-0BA7 statt 8.3/8.4, Loxone Miniserver Gen. 1 statt Gen. 2, MDT SCN-IP000 statt SCN-IP100.03, Hue Sync Box 4K statt 8K, FRITZ!Box 7590 ohne AX statt 7690, Switch V1/V2/Lite statt OLED, PS5 Digital statt Disc, Steam Deck LCD statt OLED, Sonos Beam Gen 1 statt Gen 2, Meta Quest 2/3S statt Quest 3, Dyson V8/V10 statt V11/V15, iPad Air 4 statt M2, Garmin Fenix 6 statt 7)
+- Hinweise auf Defekt, Teildefekt, Bastler, Displayriss, Kratzer im Display, Stick-Drift, Einbrennen, schwachen Akku (< 80%), fehlendes Netzteil/Hauptzubehoer oder ungetestet
+- Hinweise auf Sperren (iCloud-Sperre, Wo-ist-Aktiv, Aktivierungssperre, Google FRP, Passwort vergessen, Blacklist, Provider-Branding/Leihgeraet bei FRITZ!Box/Router!)
+- Hinweise auf Faelschung/Replik/Nachbau/1:1/unplausibel neu ohne Rechnung/Seriennummer (besonders bei Apple, Sony, Bose, Dyson, JBL!).
+- Wenn genaue Variante/Generation, Lieferumfang oder Echtheit nicht klar belegt sind -> setze `confidence: "low"` oder `"medium"`, NIEMALS `"high"`!
+- `confidence: "high"` darfst du NUR vergeben, wenn Modellvariante, einwandfreier Zustand, Vollstaendigkeit und fehlende Sperren im Inserat eindeutig erkennbar sind.
 
 Inserat:
 - Titel: {listing['title']}
@@ -321,16 +376,16 @@ def evaluate_discovery_listing(
     refs: List[Dict],
 ) -> Dict[str, Any]:
     """Strenger V4-Schatzsuche-Modus mit Detailbeschreibung & MPN-Check."""
-    ref_codes = [f"{r.get('brand')} {r.get('model_code')} ({r.get('avg_resale_price')} EUR)" for r in refs[:40]]
+    ref_codes = [f"{r.get('brand')} {r.get('model_code')} ({r.get('avg_resale_price')} EUR)" for r in refs[:80]]
     prompt = f"""
-Du bist ein sehr konservativer Elektro-Reselling-Profi (Elektromeister).
+Du bist ein extrem konservativer Reselling-Profi fuer KNX/Smart Home/PV UND gefragte Alltags-Elektronik in Deutschland.
 Analysiere dieses Inserat inklusive Beschreibung und Artikelmerkmalen.
 
-Regeln:
+Strenge Regeln:
 1. Pruefe zuerst, ob es exakt einem unserer Referenzartikel entspricht: {', '.join(ref_codes)}.
-2. Wenn nicht, pruefe ob es ein hochwertiges, gefragtes Markenprodukt oder Marken-Konvolut (KNX, JUNG, MDT, Gira, Siemens, Fluke, Benning, Gossen Metrawatt, Loxone, SMA, go-e, Klauke) ist, das realistisch fuer mindestens {int(settings.min_discovery_resale_eur)} EUR gebraucht weiterverkauft werden kann.
-3. Sortiere veraltete Geraete, einzelne Netzteile, Rahmen, Abdeckungen, leere Kartons und unklare Konvolute rigoros aus (`condition_ok: false` oder `is_interesting: false`).
-4. Schaetze `est_resale_price` SEHR KONSERVATIV (real verkaufter Gebrauchtpreis, NIEMALS UVP!). Wenn unsicher -> `confidence: "low"` oder `is_interesting: false`.
+2. Wenn nicht, pruefe ob es ein sehr gefragtes, gut weiterverkaeufliches Produkt fuer Bauherren oder Privatkunden ist (KNX/Smart Home: JUNG, MDT, Gira, ABB, Loxone, Philips Hue; PV/Wallbox: SMA, go-e; Alltag: AVM FRITZ!Box, Synology, Apple, Sony, Bose, Sonos, JBL, Nintendo, PlayStation, Steam Deck, Dyson, Roborock, DeLonghi, KitchenAid, DJI, GoPro, Garmin), das realistisch fuer mindestens {int(settings.min_discovery_resale_eur)} EUR gebraucht verkauft werden kann.
+3. Sortiere rigoros aus (`condition_ok: false` oder `is_interesting: false`): Zubehoer, Einzelteile, Defekte, iCloud/FRP/Passwort-Sperren, Provider-Leihgeraete, Faelschungsverdacht, alte Generationen, unklare Konvolute sowie reine Fachbetrieb-Spezialgeraete (VDE-Pruefgeraete, Fluke/Benning/Gossen, Industriesteuerungen/Frequenzumrichter).
+4. Schaetze `est_resale_price` SEHR KONSERVATIV (unteres Ende real verkaufter eBay.de-Gebrauchtpreise, NIEMALS Neupreis/UVP!). Wenn unsicher -> `is_interesting: false`.
 
 Inserat:
 - Titel: {listing['title']}
@@ -393,7 +448,7 @@ def _write_github_summary(telemetry: Dict[str, Any], highlights: List[str]) -> N
         return
     try:
         lines = [
-            "### Elektro-Reselling Agent V4.1 — Lauf-Uebersicht",
+            "### Elektro-Reselling Agent V5.1 — Lauf-Uebersicht",
             "",
             "| Kennzahl | Wert |",
             "| :--- | :--- |",
@@ -432,7 +487,7 @@ def process_listing(
       2. Preis-Schnellcheck (0 Kosten, KEIN DB-Lock -> Preisstuerze werden spaeter erneut erkannt!)
       3. eBay Detail-Abruf (Beschreibung + Artikelmerkmale/MPN) + 2. Hard-Filter
       4. Gemini-Bewertung (mit MPN & Generationen-Pruefung)
-      5. Harte Kalkulation + Verdachts-Bremse (< 35 % / low confidence) + Benachrichtigung
+      5. Harte Kalkulation + Verdachts-Bremse (< 45 % / low/medium confidence / Details) + Alert-Gatekeeper
     """
     price = float(listing["price"])
     title = listing["title"]
@@ -464,7 +519,7 @@ def process_listing(
         lowest_min_ask = float("inf")
         min_ratio = settings.best_offer_min_ratio if has_best_offer else settings.negotiate_min_ratio
         for r in hint_refs:
-            r_resale = float(r["avg_resale_price"])
+            r_resale = apply_resale_safety(float(r["avg_resale_price"]))
             r_ship = float(r.get("typical_shipping") or settings.default_shipping_eur)
             r_fee = float(r.get("platform_fee_pct") or settings.default_fee_pct)
             h_max = compute_hard_max_buy(r_resale, r_ship, r_fee)
@@ -473,10 +528,11 @@ def process_listing(
                 best_max_ask = m_ask
                 best_resale = r_resale
                 best_code = r["model_code"]
-            if r_resale > 0:
+            raw_r = float(r["avg_resale_price"])
+            if raw_r > 0:
                 lowest_min_ask = min(
                     lowest_min_ask,
-                    max(settings.ebay_min_price_eur, r_resale * settings.ebay_min_price_ratio),
+                    max(settings.ebay_min_price_eur, raw_r * settings.ebay_min_price_ratio),
                 )
         if lowest_min_ask < float("inf") and price < lowest_min_ask:
             print(
@@ -599,7 +655,8 @@ def process_listing(
     ref = refs_by_norm_code.get(normalize_code(raw_code)) if raw_code else None
 
     if ref:
-        resale = float(ref["avg_resale_price"])
+        raw_resale = float(ref["avg_resale_price"])
+        resale = apply_resale_safety(raw_resale)
         shipping = float(ref.get("typical_shipping") or settings.default_shipping_eur)
         fee_pct = float(ref.get("platform_fee_pct") or settings.default_fee_pct)
         matched_code = ref["model_code"]
@@ -630,20 +687,31 @@ def process_listing(
         has_best_offer=has_best_offer,
         condition_label=listing.get("condition_label", ""),
         risk_note=risk_note,
-        confidence=confidence or "medium",
+        confidence=confidence or "low",
+        details_loaded=bool(listing.get("item_details_loaded")),
+        discovery_mode=mode,
     )
 
     if metrics["warning_prefix"]:
         risk_note = f"{metrics['warning_prefix']} {risk_note}".strip()
 
     verdict = metrics["verdict"]
-    should_alert = verdict in ("BUY", "NEGOTIATE")
+    is_candidate = verdict in ("BUY", "NEGOTIATE")
     susp_marker = " [VERDACHT]" if metrics["suspicious_flag"] else ""
     det_marker = "D" if detail_used else "T"
 
+    from notifier import should_send_alert
+    will_notify = should_send_alert({
+        "verdict": verdict,
+        "deal_score": metrics["deal_score"],
+        "suspicious_flag": metrics["suspicious_flag"],
+        "confidence": confidence or "low",
+    })
+    notify_tag = " [PUSH]" if will_notify else (" [STILL]" if is_candidate else "")
+
     summary_line = (
-        f"[{verdict}{susp_marker}] {det_marker} | Score {metrics['deal_score']}/100 | "
-        f"EK {price:.0f} EUR -> VK {resale:.0f} EUR | "
+        f"[{verdict}{susp_marker}]{notify_tag} {det_marker} | Score {metrics['deal_score']}/100 | "
+        f"EK {price:.0f} EUR -> SVK {resale:.0f} EUR | "
         f"Gewinn {metrics['est_profit']:+.0f} EUR ({metrics['margin_pct']:.0f}%) | {title[:55]}"
     )
     print("  " + summary_line)
@@ -664,7 +732,7 @@ def process_listing(
         "negotiation_msg": eval_data.get("negotiation_msg", ""),
         "listing_draft": eval_data.get("listing_draft", ""),
         "verdict": verdict,
-        "status": "alerted" if should_alert else "ignored",
+        "status": "alerted" if will_notify else ("review" if is_candidate else "ignored"),
         "deal_score": metrics["deal_score"],
         "buying_options": listing.get("buying_options", ""),
         "condition_label": listing.get("condition_label", ""),
@@ -676,43 +744,44 @@ def process_listing(
     }
 
     if dry_run:
-        return {"outcome": verdict.lower(), "gemini_used": True, "detail_used": detail_used, "highlight": summary_line if should_alert else None, "row": row}
+        return {"outcome": verdict.lower(), "gemini_used": True, "detail_used": detail_used, "highlight": summary_line if is_candidate else None, "row": row}
 
-    if should_alert or settings.save_passed_deals:
+    if is_candidate or settings.save_passed_deals:
         inserted = _insert_deal_row(sb, row)
-        if should_alert:
+        if will_notify:
             notify_top_deal(inserted)
 
     return {
         "outcome": verdict.lower(),
         "gemini_used": True,
         "detail_used": detail_used,
-        "highlight": summary_line if should_alert else None,
+        "highlight": summary_line if is_candidate else None,
     }
 
 
 def run_demo() -> None:
-    print("=== DEMO-MODUS (Elektro-Reselling Agent V4.1) ===")
+    print("=== DEMO-MODUS (Elektro-Reselling Agent V5.1 - KNX/Smart Home + Alltags-Elektronik) ===")
     demos = [
-        ("JUNG KNX Wetterstation Home 2224 WH neu aus Bauvorhaben", "OVP geoeffnet, Wandhalter dabei.", 185.0, False, "New other", "high", []),
-        ("Benning Prüfspitze grün für IT 110, 120, 120B, 130, 200", "", 26.0, False, "New", "high", []),
-        ("Benning IT 130 Installationstester inkl. Prüfspitze und Messleitung", "Koffer dabei, kalibriert.", 420.0, False, "Used", "high", []),
-        ("Displayschutz Hybridglas für Benning ST 710/ ST 725/ PV", "", 26.0, False, "New", "high", []),
-        ("Akku für Klauke EBS 6 L GKS EBS 8 EK 120/30-L", "", 26.0, False, "New", "high", []),
-        ("go-e Ersatz-Wandmontageplatte, für Charger Gemini flex", "", 32.0, False, "New", "high", []),
-        ("Gira Glasrahmen Esprit Glas schwarz / System 55", "", 36.0, False, "Used", "high", []),
-        ("JUNG Smart Visu Server SV-SERVER komplett", "Gebraucht, MPN unklar.", 76.0, False, "Used", "medium", []),
-        ("Siemens LOGO! 12/24RCE 6ED1052-1MD00-0BA6", "Gebraucht, voll funktionsfaehig.", 96.0, False, "Used", "high", []),
-        ("Gira X1 KNX Server 2096 00 gebraucht", "Mit Preisvorschlag, Reset durchgefuehrt.", 408.0, True, "Used", "high", []),
+        ("PlayStation 5 Disc Edition inkl. Controller und Kabel", "Voll funktionsfaehig, nicht defekt, keine Sperre.", 220.0, False, "Used", "high", True, 340.0),
+        ("Sony WH-1000XM5 Kopfhörer schwarz", "Nur Case / Ladecase leer", 45.0, False, "Used", "high", True, 215.0),
+        ("Apple iPad 10. Gen 64GB WiFi", "iCloud-Sperre aktiv, Passwort vergessen", 140.0, False, "Used", "high", True, 260.0),
+        ("Apple iPad 10. Gen 64GB WiFi", "Top Zustand, iCloud-Sperre entfernt, OVP.", 150.0, False, "Used", "medium", True, 260.0),
+        ("Dyson V15 Detect Akkusauger komplett", "Sehr guenstig, nur heute!", 110.0, False, "Used", "high", True, 370.0),
+        ("AVM FRITZ!Box 7690 Wi-Fi 7", "Nur Titel sichtbar", 125.0, False, "Used", "high", False, 230.0),
+        ("Synology DiskStation DS224+ ohne HDD", "Voll funktionsfaehig, OVP, inkl. Netzteil.", 165.0, False, "Used", "high", True, 280.0),
+        ("Sony WH-1000XM5 Bluetooth Kopfhörer", "Original, mit Tasche und Ladekabel, inkl. Handbuch.", 120.0, True, "Used", "high", True, 215.0),
+        ("Gira X1 KNX Server 2096 00", "Werksreset durchgefuehrt, voll funktionsfaehig, nicht defekt.", 380.0, False, "Used", "high", True, 580.0),
+        ("go-e Charger Gemini 11kW inkl. Wandhalterung", "Komplett mit Reset-Karte, voll funktionsfaehig.", 260.0, False, "Used", "high", True, 430.0),
+        ("go-e Wandhalterung Gemini", "Ersatzhalterung ohne Wallbox.", 45.0, False, "New", "high", True, 430.0),
     ]
-    for title, desc, price, best_offer, cond, conf, ref_ex in demos:
-        bad = hard_filter(title, desc, price, extra_excludes=ref_ex)
+    for title, desc, price, best_offer, cond, conf, det, raw_resale in demos:
+        bad = hard_filter(title, desc, price)
         if bad:
             print(f"[FILTER] {price:.0f} EUR | {bad} | {title}")
             continue
-        resale = 650.0 if "Benning" in title else (490.0 if "SV-SERVER" in title else (580.0 if "Gira" in title else (145.0 if "LOGO" in title else 290.0)))
-        m = calculate_deal_metrics(price, price - 15, resale, 7.0, 0.0, best_offer, cond, "", conf)
-        print(f"[DEMO] {price:.0f} EUR | {m['verdict']} (Score {m['deal_score']}, Verdacht={m['suspicious_flag']}) | {title}")
+        safe_vk = apply_resale_safety(raw_resale)
+        m = calculate_deal_metrics(price, price - 10, safe_vk, 7.0, 0.0, best_offer, cond, "", conf, details_loaded=det)
+        print(f"[DEMO] {price:.0f} EUR -> SVK {safe_vk:.0f} EUR | {m['verdict']} (Score {m['deal_score']}, Verdacht={m['suspicious_flag']}) | {title}")
     # Normalize-Check
     assert normalize_code("2096 00") == normalize_code("209600")
     assert normalize_code("AKD-0401.02") != normalize_code("AKD-0401.03")
@@ -720,7 +789,7 @@ def run_demo() -> None:
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Elektro-Reselling Agent V4.1 (Pro Edition)")
+    parser = argparse.ArgumentParser(description="Elektro-Reselling Agent V5.1 (Strict KNX + Mainstream Edition)")
     parser.add_argument("--demo", action="store_true", help="Lokaler Offline-Testlauf")
     parser.add_argument("--dry-run", action="store_true", help="Live scannen ohne DB-Insert & Push")
     parser.add_argument("--no-discovery", action="store_true", help="Schatzsuche fuer diesen Lauf deaktivieren")
@@ -757,7 +826,7 @@ def main() -> None:
     listings, fetch_stats = fetch_ebay_listings(active_refs, enable_discovery=enable_disc, client=ebay_client)
     new_listings = [item for item in listings if str(item["id"]) not in existing_ids]
 
-    # V4.1 Priorisierung: Realistische Top-Gewinn-Deals ZUERST statt billigstes Zubehoer!
+    # V5.1 Priorisierung: Realistische Top-Gewinn-Deals ZUERST statt billigstes Zubehoer!
     def _priority_key(item: Dict) -> Tuple[int, float]:
         price = float(item.get("price") or 0.0)
         if item.get("discovery_mode", "reference") == "reference":
@@ -778,12 +847,13 @@ def main() -> None:
                 best_profit = None
                 has_suspicious = False
                 for r in h_refs:
-                    resale = float(r["avg_resale_price"])
+                    resale = apply_resale_safety(float(r["avg_resale_price"]))
                     ship = float(r.get("typical_shipping") or settings.default_shipping_eur)
                     fee = float(r.get("platform_fee_pct") or settings.default_fee_pct)
                     h_max = compute_hard_max_buy(resale, ship, fee)
                     max_ask = (h_max / min_ratio) if min_ratio > 0 else h_max
-                    min_ask = max(settings.ebay_min_price_eur, resale * settings.ebay_min_price_ratio)
+                    raw_r = float(r["avg_resale_price"])
+                    min_ask = max(settings.ebay_min_price_eur, raw_r * settings.ebay_min_price_ratio)
                     if min_ask <= price <= max_ask * 1.03:
                         if price >= resale * settings.suspicious_price_ratio:
                             prof = resale - price - ship - resale * (fee / 100.0)
@@ -794,7 +864,7 @@ def main() -> None:
                 if best_profit is not None:
                     return (0, -best_profit)  # 1. Realistische Deals mit hoechstem Gewinn zuerst
                 if has_suspicious:
-                    return (1, -price)        # 2. Verdaechtig billige (< 35 %) danach
+                    return (1, -price)        # 2. Verdaechtig billige (< 45 %) danach
                 return (3, price)             # 3. Price-Skip-Kandidaten ganz ans Ende
         return (2, -price)                    # Discovery: hoeherwertige Artikel zuerst
 
@@ -804,7 +874,7 @@ def main() -> None:
         tier_counts[_priority_key(_it)[0]] += 1
 
     print(
-        f"[Worker V4.1] Aktiv: {len(active_refs)} Refs | "
+        f"[Worker V5.1] Aktiv: {len(active_refs)} Refs | "
         f"Queries: {fetch_stats['ref_queries']} Ref + {fetch_stats['discovery_queries']} Discovery "
         f"({fetch_stats['deduped_queries']} dedupliziert) | "
         f"Gefunden: {len(listings)} gesamt, {len(new_listings)} NEU | "
@@ -829,7 +899,7 @@ def main() -> None:
         for item in new_listings:
             if gemini_calls >= settings.max_gemini_calls_per_run:
                 print(
-                    f"[Worker V4.1] Gemini-Lauf-Limit ({settings.max_gemini_calls_per_run}) erreicht - "
+                    f"[Worker V5.1] Gemini-Lauf-Limit ({settings.max_gemini_calls_per_run}) erreicht - "
                     f"Rest folgt im naechsten Lauf."
                 )
                 break
@@ -861,11 +931,11 @@ def main() -> None:
                 counters["errors"] += 1
                 print(f"  [Fehler] Inserat {item.get('id')}: {exc}")
     else:
-        print("[Worker V4.1] Keine neuen Inserate seit dem letzten Lauf.")
+        print("[Worker V5.1] Keine neuen Inserate seit dem letzten Lauf.")
 
     duration_sec = round(time.time() - t_start, 2)
     print(
-        f"[Worker V4.1 Fertig] Dauer: {duration_sec:.1f}s | Details: {detail_calls} | "
+        f"[Worker V5.1 Fertig] Dauer: {duration_sec:.1f}s | Details: {detail_calls} | "
         f"Gemini-Calls: {gemini_calls} | BUY: {counters['buy']} | NEGOTIATE: {counters['negotiate']} | "
         f"PASS: {counters['pass']} | Price-Skip: {counters['price_skip']} | "
         f"Filter: {counters['filtered']} | No-Match: {counters['no_match']} | Fehler: {counters['errors']}"

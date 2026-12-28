@@ -64,6 +64,7 @@ def build_sunday_report() -> tuple[str, str]:
     buy_cnt = sum(1 for d in recent_deals if d.get("verdict") == "BUY")
     neg_cnt = sum(1 for d in recent_deals if d.get("verdict") == "NEGOTIATE")
     susp_cnt = sum(1 for d in recent_deals if d.get("suspicious_flag"))
+    alerted_cnt = sum(1 for d in recent_deals if d.get("status") == "alerted")
 
     top_open = sorted(
         [
@@ -101,7 +102,7 @@ def build_sunday_report() -> tuple[str, str]:
         pass
 
     lines = [
-        f"SONNTAGS-CHECK RESELLING V4 ({today.strftime('%d.%m.%Y')})",
+        f"SONNTAGS-CHECK RESELLING V5.1 ({today.strftime('%d.%m.%Y')})",
         "=" * 48,
         f"Diese Woche ({len(sold_week)} Verkaeufe):",
         f"  Reingewinn:        {week_profit:,.2f} EUR",
@@ -120,7 +121,7 @@ def build_sunday_report() -> tuple[str, str]:
         "",
         "Agent-Ausbeute (letzte 7 Tage):",
         f"  Referenzliste:     {active_ref_cnt} aktiv ({paused_ref_cnt} pausiert)",
-        f"  Deals (7 T.):      {len(recent_deals)} gesamt | {buy_cnt}x KAUFEN | {neg_cnt}x VERHANDELN | {susp_cnt}x Verdacht",
+        f"  Deals (7 T.):      {len(recent_deals)} gesamt | {buy_cnt}x BUY | {neg_cnt}x NEG | {alerted_cnt}x Push | {susp_cnt}x Verdacht",
     ]
     if run_line:
         lines.append(run_line)
@@ -150,7 +151,7 @@ def build_sunday_report() -> tuple[str, str]:
 
     plain = "\n".join(lines)
     subject = (
-        f"Reselling V4 Sonntags-Check: +{month_profit:.0f} EUR Monat | "
+        f"Reselling V5.1 Sonntags-Check: +{month_profit:.0f} EUR Monat | "
         f"{buy_cnt} BUY / {neg_cnt} NEG | {len(slow_movers)} Ladenhueter"
     )
     return subject, plain

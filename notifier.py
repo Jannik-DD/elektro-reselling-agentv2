@@ -121,8 +121,26 @@ def send_email(subject: str, text_body: str, html_body: Optional[str] = None) ->
     return False
 
 
-def notify_top_deal(deal: dict) -> None:
-    """Alarmiert sofort per ntfy-Push (+ je nach SEND_MAIL_ON auch per E-Mail)."""
+def should_send_alert(deal: dict) -> bool:
+    """V5 Gatekeeper: Nur saubere Deals oberhalb von MIN_ALERT_SCORE loesen einen Push/Mail aus."""
+    verdict = str(deal.get("verdict", "PASS")).upper()
+    if verdict not in settings.alert_on_verdicts:
+        return False
+    score = int(deal.get("deal_score") or 0)
+    suspicious = bool(deal.get("suspicious_flag"))
+    if suspicious and not settings.push_suspicious_deals:
+        return False
+    if verdict == "NEGOTIATE" and score < settings.min_alert_score:
+        return False
+    if verdict == "BUY" and (suspicious or str(deal.get("confidence") or "").lower() != "high"):
+        return False
+    return True
+
+
+def notify_top_deal(deal: dict) -> bool:
+    """Alarmiert nur bei streng freigegebenen Deals per ntfy-Push (+ ggf. E-Mail)."""
+    if not should_send_alert(deal):
+        return False
     verdict = str(deal.get("verdict", "PASS")).upper()
     verdict_label = "KAUFEN" if verdict == "BUY" else "VERHANDELN"
     profit = float(deal.get("est_profit") or 0)
@@ -142,7 +160,7 @@ def notify_top_deal(deal: dict) -> None:
     push_body = (
         f"{deal['title']}\n"
         f"Preis: {ask:.0f} EUR | Ziel-Gebot: {target:.0f} EUR\n"
-        f"Marktwert: {resale:.0f} EUR | Gewinn: +{profit:.0f} EUR ({margin:.0f} %)\n"
+        f"Sicherheits-VK: {resale:.0f} EUR | Gewinn: +{profit:.0f} EUR ({margin:.0f} %)\n"
         f"Details geladen: {details_ok} | Sicherheit: {confidence or '-'}\n"
         f"Kaufart: {buying_opts or 'Standard'} | Risiko: {deal.get('risk_note', '-')}\n\n"
         f"Nachricht:\n{deal.get('negotiation_msg', '')}"
@@ -193,7 +211,7 @@ def notify_top_deal(deal: dict) -> None:
           <table style="border-collapse:collapse;width:100%;margin-bottom:14px;">
             <tr><td style="padding:6px 8px;border-bottom:1px solid #e2e8f0;"><b>Angebotspreis (inkl. Versand)</b></td><td style="padding:6px 8px;border-bottom:1px solid #e2e8f0;">{ask:.2f} EUR</td></tr>
             <tr><td style="padding:6px 8px;border-bottom:1px solid #e2e8f0;"><b>Ziel-Gegenangebot</b></td><td style="padding:6px 8px;border-bottom:1px solid #e2e8f0;">{target:.2f} EUR</td></tr>
-            <tr><td style="padding:6px 8px;border-bottom:1px solid #e2e8f0;"><b>Konservativer Marktwert</b></td><td style="padding:6px 8px;border-bottom:1px solid #e2e8f0;">{resale:.2f} EUR</td></tr>
+            <tr><td style="padding:6px 8px;border-bottom:1px solid #e2e8f0;"><b>Sicherheits-Marktwert (nach Abschlag)</b></td><td style="padding:6px 8px;border-bottom:1px solid #e2e8f0;">{resale:.2f} EUR</td></tr>
             <tr><td style="padding:6px 8px;border-bottom:1px solid #e2e8f0;"><b>Geschaetzter Reingewinn</b></td><td style="padding:6px 8px;border-bottom:1px solid #e2e8f0;color:#15803d;"><b>+{profit:.2f} EUR ({margin:.1f} %)</b></td></tr>
             <tr><td style="padding:6px 8px;border-bottom:1px solid #e2e8f0;"><b>Netto nach 35 % Steuer</b></td><td style="padding:6px 8px;border-bottom:1px solid #e2e8f0;">+{profit * (1 - settings.tax_reserve_rate):.2f} EUR fuer ETF</td></tr>
             <tr><td style="padding:6px 8px;border-bottom:1px solid #e2e8f0;"><b>Details / Sicherheit / MPN</b></td><td style="padding:6px 8px;border-bottom:1px solid #e2e8f0;">{esc(details_ok)} | {esc(confidence or '-')} | {esc(deal.get('mpn') or '-')}</td></tr>
@@ -214,3 +232,4 @@ def notify_top_deal(deal: dict) -> None:
             text_body=push_body + f"\n\nLink: {deal['url']}",
             html_body=html,
         )
+    return True

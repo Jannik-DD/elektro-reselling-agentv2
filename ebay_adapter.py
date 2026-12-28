@@ -183,9 +183,10 @@ class EbayBrowseClient:
         aspects_parts: List[str] = []
         important_keys = (
             "herstellernummer", "modell", "produktart", "marke", "mpn",
-            "farbe", "serie", "spannung", "anschluss", "generation",
-            "ausführung", "ausfuehrung", "bauform", "schnittstelle",
-            "kompatibilität", "kompatibilitaet", "zustand",
+            "farbe", "serie", "speicher", "kapazität", "kapazitaet",
+            "generation", "edition", "spannung", "anschluss",
+            "ausführung", "ausfuehrung", "konnektivität", "konnektivitaet",
+            "schnittstelle", "kompatibilität", "kompatibilitaet", "zustand",
         )
         for asp in (data.get("localizedAspects") or [])[:30]:
             k = str(asp.get("name") or "").strip()
@@ -279,6 +280,13 @@ class EbayBrowseClient:
 
             raw_id = str(item.get("itemId", ""))
             condition = item.get("condition") or "Unbekannt"
+            condition_id = str(item.get("conditionId") or "").strip()
+            cond_l = condition.lower()
+            if settings.exclude_for_parts_condition and (
+                condition_id == "7000"
+                or any(k in cond_l for k in ("for parts", "not working", "ersatzteil", "defekt"))
+            ):
+                continue
             buying_str = ", ".join(buying_opts_list) or "FIXED_PRICE"
             extra_auction = (
                 f" | Endet in {hours_left:.1f}h"
