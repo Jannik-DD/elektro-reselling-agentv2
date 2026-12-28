@@ -1,4 +1,4 @@
-name: Sunday Report V4.1
+name: Sunday Report V5.1
 
 on:
   schedule:
@@ -22,7 +22,7 @@ jobs:
       - name: Pakete installieren
         run: pip install -r requirements.txt
 
-      - name: Sonntags-Report V4.1 senden
+      - name: Sonntags-Report V5.1 senden
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}

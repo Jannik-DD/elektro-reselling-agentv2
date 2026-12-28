@@ -1,4 +1,4 @@
-name: Deal Worker V4.1
+name: Deal Worker V5.1
 
 on:
   schedule:
@@ -46,7 +46,7 @@ jobs:
       - name: Pakete installieren
         run: pip install -r requirements.txt
 
-      - name: Deal-Worker V4.1 ausfuehren
+      - name: Deal-Worker V5.1 ausfuehren
         env:
           # --- Secrets (Settings -> Secrets -> Actions) ---
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
@@ -62,16 +62,20 @@ jobs:
           RESEND_API_KEY: ${{ secrets.RESEND_API_KEY }}
           EMAIL_FROM: ${{ secrets.EMAIL_FROM }}
 
-          # --- Stellschrauben (Settings -> Variables -> Actions, alle optional mit V4.1-Defaults!) ---
+          # --- V5.1 Stellschrauben (Settings -> Variables -> Actions, alle optional mit strengen Defaults!) ---
           GEMINI_MODEL: ${{ vars.GEMINI_MODEL }}
           GEMINI_DELAY_SEC: ${{ vars.GEMINI_DELAY_SEC }}
           MAX_GEMINI_CALLS_PER_RUN: ${{ vars.MAX_GEMINI_CALLS_PER_RUN }}
           ALLOW_LOW_CONFIDENCE_BUY: ${{ vars.ALLOW_LOW_CONFIDENCE_BUY }}
+          ALLOW_MEDIUM_CONFIDENCE_BUY: ${{ vars.ALLOW_MEDIUM_CONFIDENCE_BUY }}
+          REQUIRE_ITEM_DETAILS_FOR_BUY: ${{ vars.REQUIRE_ITEM_DETAILS_FOR_BUY }}
+          EXCLUDE_FOR_PARTS_CONDITION: ${{ vars.EXCLUDE_FOR_PARTS_CONDITION }}
           FETCH_ITEM_DETAILS: ${{ vars.FETCH_ITEM_DETAILS }}
           ITEM_DETAIL_MAX_CALLS_PER_RUN: ${{ vars.ITEM_DETAIL_MAX_CALLS_PER_RUN }}
           EBAY_SEARCH_MAX_WORKERS: ${{ vars.EBAY_SEARCH_MAX_WORKERS }}
           MIN_PROFIT_EUR: ${{ vars.MIN_PROFIT_EUR }}
           MIN_MARGIN_PCT: ${{ vars.MIN_MARGIN_PCT }}
+          RESALE_SAFETY_FACTOR: ${{ vars.RESALE_SAFETY_FACTOR }}
           NEGOTIATE_MIN_RATIO: ${{ vars.NEGOTIATE_MIN_RATIO }}
           BEST_OFFER_MIN_RATIO: ${{ vars.BEST_OFFER_MIN_RATIO }}
           SUSPICIOUS_PRICE_RATIO: ${{ vars.SUSPICIOUS_PRICE_RATIO }}
@@ -86,6 +90,7 @@ jobs:
           EBAY_MAX_PRICE_RATIO: ${{ vars.EBAY_MAX_PRICE_RATIO }}
           EBAY_LIMIT_PER_QUERY: ${{ vars.EBAY_LIMIT_PER_QUERY }}
           ENABLE_DISCOVERY: ${{ vars.ENABLE_DISCOVERY }}
+          ALLOW_DISCOVERY_BUY: ${{ vars.ALLOW_DISCOVERY_BUY }}
           DISCOVERY_QUERIES: ${{ vars.DISCOVERY_QUERIES }}
           DISCOVERY_SAFETY_HAIRCUT: ${{ vars.DISCOVERY_SAFETY_HAIRCUT }}
           MIN_DISCOVERY_RESALE_EUR: ${{ vars.MIN_DISCOVERY_RESALE_EUR }}
@@ -94,6 +99,9 @@ jobs:
           QUIET_HOURS: ${{ vars.QUIET_HOURS }}
           QUIET_MODE: ${{ vars.QUIET_MODE }}
           MEGA_DEAL_PROFIT_EUR: ${{ vars.MEGA_DEAL_PROFIT_EUR }}
+          ALERT_ON_VERDICTS: ${{ vars.ALERT_ON_VERDICTS }}
+          MIN_ALERT_SCORE: ${{ vars.MIN_ALERT_SCORE }}
+          PUSH_SUSPICIOUS_DEALS: ${{ vars.PUSH_SUSPICIOUS_DEALS }}
           SEND_MAIL_ON: ${{ vars.SEND_MAIL_ON }}
           DASHBOARD_URL: ${{ vars.DASHBOARD_URL }}
           SAVE_PASSED_DEALS: ${{ vars.SAVE_PASSED_DEALS }}
