@@ -1,4 +1,4 @@
-name: Deal Worker V5.1
+name: Deal Worker V5.2
 
 on:
   schedule:
@@ -46,12 +46,13 @@ jobs:
       - name: Pakete installieren
         run: pip install -r requirements.txt
 
-      - name: Deal-Worker V5.1 ausfuehren
+      - name: Deal-Worker V5.2 ausfuehren
         env:
           # --- Secrets (Settings -> Secrets -> Actions) ---
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
           EBAY_CLIENT_ID: ${{ secrets.EBAY_CLIENT_ID }}
           EBAY_CLIENT_SECRET: ${{ secrets.EBAY_CLIENT_SECRET }}
           EBAY_ENV: ${{ secrets.EBAY_ENV }}
@@ -62,17 +63,26 @@ jobs:
           RESEND_API_KEY: ${{ secrets.RESEND_API_KEY }}
           EMAIL_FROM: ${{ secrets.EMAIL_FROM }}
 
-          # --- V5.1 Stellschrauben (Settings -> Variables -> Actions, alle optional mit strengen Defaults!) ---
+          # --- V5.2 KI-Router & Batch-Stellschrauben (alle optional!) ---
+          AI_PROVIDER: ${{ vars.AI_PROVIDER }}
+          AI_BATCH_SIZE: ${{ vars.AI_BATCH_SIZE }}
+          MAX_AI_CALLS_PER_RUN: ${{ vars.MAX_AI_CALLS_PER_RUN }}
+          MAX_GEMINI_CALLS_PER_RUN: ${{ vars.MAX_GEMINI_CALLS_PER_RUN }}
           GEMINI_MODEL: ${{ vars.GEMINI_MODEL }}
           GEMINI_DELAY_SEC: ${{ vars.GEMINI_DELAY_SEC }}
-          MAX_GEMINI_CALLS_PER_RUN: ${{ vars.MAX_GEMINI_CALLS_PER_RUN }}
+          OPENROUTER_MODELS: ${{ vars.OPENROUTER_MODELS }}
+          OPENROUTER_FREE_ONLY: ${{ vars.OPENROUTER_FREE_ONLY }}
+          OPENROUTER_DELAY_SEC: ${{ vars.OPENROUTER_DELAY_SEC }}
           ALLOW_LOW_CONFIDENCE_BUY: ${{ vars.ALLOW_LOW_CONFIDENCE_BUY }}
           ALLOW_MEDIUM_CONFIDENCE_BUY: ${{ vars.ALLOW_MEDIUM_CONFIDENCE_BUY }}
           REQUIRE_ITEM_DETAILS_FOR_BUY: ${{ vars.REQUIRE_ITEM_DETAILS_FOR_BUY }}
           EXCLUDE_FOR_PARTS_CONDITION: ${{ vars.EXCLUDE_FOR_PARTS_CONDITION }}
           FETCH_ITEM_DETAILS: ${{ vars.FETCH_ITEM_DETAILS }}
           ITEM_DETAIL_MAX_CALLS_PER_RUN: ${{ vars.ITEM_DETAIL_MAX_CALLS_PER_RUN }}
+          ITEM_DETAIL_MAX_WORKERS: ${{ vars.ITEM_DETAIL_MAX_WORKERS }}
           EBAY_SEARCH_MAX_WORKERS: ${{ vars.EBAY_SEARCH_MAX_WORKERS }}
+
+          # --- Geschaefts-, Filter- & Alert-Stellschrauben ---
           MIN_PROFIT_EUR: ${{ vars.MIN_PROFIT_EUR }}
           MIN_MARGIN_PCT: ${{ vars.MIN_MARGIN_PCT }}
           RESALE_SAFETY_FACTOR: ${{ vars.RESALE_SAFETY_FACTOR }}
@@ -105,6 +115,7 @@ jobs:
           SEND_MAIL_ON: ${{ vars.SEND_MAIL_ON }}
           DASHBOARD_URL: ${{ vars.DASHBOARD_URL }}
           SAVE_PASSED_DEALS: ${{ vars.SAVE_PASSED_DEALS }}
+          SAVE_FILTERED_TITLES: ${{ vars.SAVE_FILTERED_TITLES }}
         run: |
           ARGS=""
           if [ "${{ inputs.dry_run }}" = "true" ]; then ARGS="$ARGS --dry-run"; fi
